@@ -12,6 +12,26 @@ Un service basé sur FastAPI pour détecter et masquer les informations personne
 - Vérification de santé : Vérifie l'état du service
 - Découpage en tokens : Gère les longs textes en les divisant en segments de 256 tokens
 
+## Images Docker
+
+```bash
+  docker run -p 8000:8000 ghcr.io/burgonet-eu/piiserver
+```
+
+Cette image n'utilise que le processeur. Avec un GPU NVIDIA, utilisez celle qui contient ses bibliothèques, plus lourde de 4 Go :
+
+```bash
+  docker run --gpus all -p 8000:8000 ghcr.io/burgonet-eu/piiserver:latest-gpu
+```
+
+Pour les construire : `docker build .`, ou `docker build --build-arg TORCH=gpu .`
+
+## Limites
+
+La détection est statistique et **laisse passer des PII**. Lors d'un petit essai avec des phrases courtes en anglais et en français, le modèle par défaut n'a masqué que 7 noms complets sur 40. Ne comptez pas sur elle seule pour empêcher la sortie de données personnelles.
+
+Les adresses e-mail sont aussi reconnues par leur format, quoi que trouve le modèle. Cela comprend ce qui y ressemble, comme `git@github.com`.
+
 ## Exemples
 
 ```bash
@@ -99,6 +119,8 @@ Nécessite [uv](https://docs.astral.sh/uv/).
 ```bash
 uv run app.py
 ```
+
+Sous Linux, cette commande installe les bibliothèques NVIDIA. Pour s'en passer : `uv run --no-default-groups --group cpu app.py`.
 
 Le service sera disponible à l'adresse `http://localhost:8000`. Le modèle (1,1 Go) est téléchargé au premier démarrage.
 

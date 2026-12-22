@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from bisect import bisect_right
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from threading import Lock
 from typing import NamedTuple
@@ -16,6 +17,11 @@ WINDOW_TOKENS = 256
 OVERLAP_TOKENS = 32
 # Size of a batch, padding included: 8 full windows, or more shorter ones.
 BATCH_TOKENS = 8 * WINDOW_TOKENS
+
+# The model misses many email addresses, such as those of companies.
+EMAIL = "I-EMAIL"
+# What follows the @, up to the last part that can end a domain name.
+EMAIL_DOMAIN = re.compile(r"[^\W_](?:[^\W_]|[.-])*\.[^\W\d_]{2,}")
 
 LINE_BREAK = re.compile(r"[\n\v\f\r\x85\u2028\u2029]")
 # Unicode names of the characters that don't make words delimited by spaces: spans are not
@@ -56,13 +62,14 @@ class Detector:
         self.tokenizer = AutoTokenizer.from_pretrained(model_name, revision=revision)
         model = AutoModelForTokenClassification.from_pretrained(model_name, revision=revision)
         self.model = model.to(self.device).eval()
-        self.labels = sorted(
-            {Span(0, 0, label).entity for label in model.config.id2label.values() if label != "O"}
-        )
+        labels = {label for label in model.config.id2label.values() if label != "O"} | {EMAIL}
+        self.labels = sorted({Span(0, 0, label).entity for label in labels})
         # Concurrent inferences would compete for the same cores.
         self._lock = Lock()
 
     def contains_pii(self, text: str, labels: Collection[str] | None = None) -> bool:
+        if _wants_emails(labels) and any(True for _ in find_emails(text)):
+            return True
         return any(True for _ in self._classify([text], labels))
 
     def find(self, text: str, labels: Collection[str] | None = None) -> list[Span]:
@@ -71,10 +78,14 @@ class Detector:
     def find_all(
         self, texts: Sequence[str], labels: Collection[str] | None = None
     ) -> list[list[Span]]:
-        """Return the PII tokens of each text, to be merged with `merge`."""
+        """Return the PII tokens and email addresses of each text, to be merged with `merge`."""
         found: list[list[Span]] = [[] for _ in texts]
         for index, span in self._classify(texts, labels):
             found[index].append(span)
+        if _wants_emails(labels):
+            found = [
+                _complete_emails(text, spans) for text, spans in zip(texts, found, strict=True)
+            ]
         return found
 
     def _classify(
@@ -143,6 +154,49 @@ class Detector:
                 input_ids=input_ids.to(self.device), attention_mask=attention_mask.to(self.device)
             ).logits
         return logits.argmax(-1).tolist()
+
+
+def find_emails(text: str) -> Iterator[Span]:
+    """Find the email addresses from their format.
+
+    It starts from each @ since a regular expression for the whole address would take
+    a quadratic time on a long text without spaces.
+    """
+    at = text.find("@")
+    while at != -1:
+        start = at
+        while start and (text[start - 1].isalnum() or text[start - 1] in "._%+-"):
+            start -= 1
+        domain = EMAIL_DOMAIN.match(text, at + 1)
+        if start < at and domain:
+            yield Span(start, domain.end(), EMAIL)
+        at = text.find("@", at + 1)
+
+
+def _wants_emails(labels: Collection[str] | None) -> bool:
+    return labels is None or Span(0, 0, EMAIL).entity in labels
+
+
+def _complete_emails(text: str, spans: list[Span]) -> list[Span]:
+    """Add the email addresses, and remove them from the tokens found by the model.
+
+    Only a part of an address may have been found, with another label.
+    """
+    emails = list(find_emails(text))
+    if not emails:
+        return spans
+    ends = [email.end for email in emails]
+    kept = []
+    for start, end, label in spans:
+        # The addresses are sorted and don't overlap.
+        for email in emails[bisect_right(ends, start) :]:
+            if email.start >= end:
+                break
+            kept.append(Span(start, email.start, label))
+            start = email.end
+        kept.append(Span(start, end, label))
+    # Tokens include the space before the word.
+    return sorted([span for span in kept if text[span.start : span.end].strip()] + emails)
 
 
 def merge(text: str, spans: Iterable[Span], ignore_labels: bool = False) -> list[Span]:

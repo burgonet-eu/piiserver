@@ -79,7 +79,7 @@ class BodyLimit:
         await self.app(scope, limited_receive, send)
 
 
-app = FastAPI(title="Piiranha Server", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="Piiranha Server", version="0.4.0", lifespan=lifespan)
 app.add_middleware(BodyLimit, max_size=Settings().max_body_size)
 
 

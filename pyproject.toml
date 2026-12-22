@@ -1,13 +1,12 @@
 [project]
 name = "piiserver"
-version = "0.3.0"
+version = "0.4.0"
 description = "PII detection and masking service based on the Piiranha model"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.168",
-    "torch>=2.16",
     "transformers>=5.27",
     "uvicorn>=0.58",
 ]
@@ -18,9 +17,23 @@ dev = [
     "pytest>=9",
     "ruff>=0.14",
 ]
+# One of them is needed. `gpu` is the default one: it also works without a GPU, but its
+# NVIDIA libraries take 4 GB on Linux.
+cpu = ["torch>=2.16"]
+gpu = ["torch>=2.16"]
 
 [tool.uv]
 package = false
+default-groups = ["dev", "gpu"]
+conflicts = [[{ group = "cpu" }, { group = "gpu" }]]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu", group = "cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

@@ -13,7 +13,9 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --no-cache
+# `gpu` adds the NVIDIA libraries, which take more than 4 GB.
+ARG TORCH=cpu
+RUN uv sync --locked --no-default-groups --group "$TORCH" --no-cache
 
 # The model is part of the image: the container doesn't need Internet access.
 COPY app.py detector.py ./

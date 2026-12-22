@@ -1,5 +1,6 @@
 """Tests of the windowing and batching, with a tiny tokenizer and a stub model."""
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +12,7 @@ from tokenizers.processors import TemplateProcessing
 from transformers import PreTrainedTokenizerFast
 
 import detector as detector_module
-from detector import Detector, Span, merge
+from detector import Detector, Span, _complete_emails, find_emails, mask, merge
 
 VOCAB = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "jean", "paris", "edge"]
 ID2LABEL = {0: "O", 1: "I-GIVENNAME", 2: "I-CITY"}
@@ -69,7 +70,7 @@ def detector(monkeypatch):
 
 
 def test_labels(detector):
-    assert detector.labels == ["CITY", "GIVENNAME"]
+    assert detector.labels == ["CITY", "EMAIL", "GIVENNAME"]
 
 
 def test_find_all(detector):
@@ -107,3 +108,52 @@ def test_contains_pii(detector):
     assert detector.contains_pii("x jean")
     assert not detector.contains_pii("x jean", ["CITY"])
     assert not detector.contains_pii("")
+
+
+@pytest.mark.parametrize(
+    ("text", "emails"),
+    [
+        ("Write to john.smith@example.com.", ["john.smith@example.com"]),
+        ("<j+x@acme-corp.co.uk>,rené@école.fr", ["j+x@acme-corp.co.uk", "rené@école.fr"]),
+        ("mailto:a_b%c@x.org?subject=hi", ["a_b%c@x.org"]),
+        ("see a@acme.com-2 or a@acme.com.", ["a@acme.com", "a@acme.com"]),
+        ("@app.get @ a@b a@localhost pkg@1.2.3 @", []),
+        ("a@b@acme.com", ["b@acme.com"]),
+    ],
+)
+def test_find_emails(text, emails):
+    assert [text[start:end] for start, end, _ in find_emails(text)] == emails
+
+
+@pytest.mark.parametrize("text", ["a" * 10**6, "a@" * 10**6, "a@" + "a." * 10**6, "@" * 10**6])
+def test_find_emails_is_linear(text):
+    start = time.perf_counter()
+    assert list(find_emails(text)) == []
+    assert time.perf_counter() - start < 10
+
+
+def test_emails_missed_by_the_model(detector):
+    text = "x jean@acme.com paris"
+    email = Span(2, 15, "I-EMAIL")
+    assert detector.find(text) == [email, Span(16, 21, "I-CITY")]
+    assert detector.find(text, ["EMAIL"]) == [email]
+    assert detector.find(text, ["CITY"]) == [Span(16, 21, "I-CITY")]
+    assert detector.contains_pii("x jean@acme.com")
+    assert detector.contains_pii("x jean@acme.com", ["EMAIL"])
+    assert not detector.contains_pii("x jean@acme.com", ["CITY"])
+
+
+def test_emails_replace_their_pieces():
+    text = "Hi jean@acme.com 7, a@x.fr,b@x.fr"
+    emails = [Span(3, 16, "I-EMAIL"), Span(20, 26, "I-EMAIL"), Span(27, 33, "I-EMAIL")]
+    # With the space before, like the real tokens
+    pieces = [Span(2, 7, "I-GIVENNAME"), Span(8, 16, "I-CITY"), Span(12, 18, "I-ZIPCODE")]
+    found = _complete_emails(text, pieces)
+    assert found == [emails[0], Span(16, 18, "I-ZIPCODE"), *emails[1:]]
+    assert mask(text, found, aggregate=False) == ("Hi [I-EMAIL] [I-ZIPCODE], [I-EMAIL],[I-EMAIL]")
+    # A token over two addresses
+    assert _complete_emails(text, [Span(22, 30, "I-CITY")]) == [
+        *emails[:2],
+        Span(26, 27, "I-CITY"),
+        emails[2],
+    ]

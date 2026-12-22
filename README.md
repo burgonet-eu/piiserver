@@ -21,6 +21,20 @@ A FastAPI-based service for detecting and masking Personally Identifiable Inform
   docker run -p 8000:8000 ghcr.io/burgonet-eu/piiserver
 ```
 
+This image only uses the processor. With an NVIDIA GPU, use the one with its libraries, 4 GB larger:
+
+```bash
+  docker run --gpus all -p 8000:8000 ghcr.io/burgonet-eu/piiserver:latest-gpu
+```
+
+To build them: `docker build .`, or `docker build --build-arg TORCH=gpu .`
+
+## Limits
+
+The detection is statistical, and **misses some PII**. In a small test with short sentences in English and French, the default model only masked 7 of 40 full names. Don't rely on it alone to keep personal data from leaving.
+
+Email addresses are also recognised by their format, whatever the model finds. This includes what looks like one, such as `git@github.com`.
+
 ## Examples
 
 ```bash
@@ -110,6 +124,8 @@ Requires [uv](https://docs.astral.sh/uv/).
 ```bash
 uv run app.py
 ```
+
+On Linux, this installs the NVIDIA libraries. To do without them: `uv run --no-default-groups --group cpu app.py`.
 
 The service will be available at `http://localhost:8000`. The model (1.1 GB) is downloaded on first start.
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0] - 2026-12-22
+
+⚠️ Upgrade notes
+- The Docker image no longer contains the NVIDIA libraries. **With a GPU, use the tag `latest-gpu`**, or build it with `--build-arg TORCH=gpu`
+- More texts are refused by `/check-pii`: those with an email address that the model missed, or something that looks like one, such as `git@github.com`
+
+✨ New Features
+- Email addresses are also recognised by their format, on every endpoint: the model misses many of them, such as those of companies. `EMAIL` is always in `/labels`, even with another model
+
+🐛 Fixes
+- An email address found by pieces is a single `EMAIL`, instead of several types
+
 ## [0.3.0] - 2026-12-22
 
 ✨ New Features
