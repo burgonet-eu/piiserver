@@ -1,5 +1,6 @@
 """PII detection with a token classification model."""
 
+import re
 import unicodedata
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from threading import Lock
@@ -15,6 +16,25 @@ WINDOW_TOKENS = 256
 OVERLAP_TOKENS = 32
 # Size of a batch, padding included: 8 full windows, or more shorter ones.
 BATCH_TOKENS = 8 * WINDOW_TOKENS
+
+LINE_BREAK = re.compile(r"[\n\v\f\r\x85\u2028\u2029]")
+# Unicode names of the characters that don't make words delimited by spaces: spans are not
+# extended over them, since it could take the whole sentence.
+NOT_IN_WORDS = (
+    "CJK",
+    "IDEOGRAPHIC",
+    "HIRAGANA",
+    "KATAKANA",
+    "HALFWIDTH KATAKANA",
+    "BOPOMOFO",
+    "THAI",
+    "LAO",
+    "KHMER",
+    "MYANMAR",
+    "TIBETAN",
+    # Follows an emoji.
+    "VARIATION SELECTOR",
+)
 
 
 class Span(NamedTuple):
@@ -128,14 +148,30 @@ class Detector:
 def merge(text: str, spans: Iterable[Span], ignore_labels: bool = False) -> list[Span]:
     """Merge the spans that overlap, or are only separated by spaces.
 
-    Spans with different labels are kept apart, unless `ignore_labels` is set.
-    The result is sorted, without overlaps nor surrounding spaces.
+    Spans with different labels, or on different lines, are kept apart unless
+    `ignore_labels` is set. The result is sorted, without overlaps nor surrounding
+    spaces, and doesn't cut words.
     """
-    merged: list[Span] = []
+    merged = _join(text, spans, ignore_labels)
+    extended: list[Span] = []
+    for i, (start, end, label) in enumerate(merged):
+        previous_end = extended[-1].end if extended else 0
+        next_start = merged[i + 1].start if i + 1 < len(merged) else len(text)
+        while start > previous_end and _inside_word(text, start):
+            start -= 1
+        while end < next_start and _inside_word(text, end):
+            end += 1
+        extended.append(Span(start, end, label))
+    # Two parts of the same word may touch now.
+    return _join(text, extended, ignore_labels)
+
+
+def _join(text: str, spans: Iterable[Span], ignore_labels: bool) -> list[Span]:
+    joined: list[Span] = []
     for start, end, label in sorted(spans):
-        if merged:
+        if joined:
             # In an overlap, both windows may classify a token differently.
-            start = max(start, merged[-1].end)
+            start = max(start, joined[-1].end)
         # Tokens include the space before the word.
         while start < end and text[start].isspace():
             start += 1
@@ -143,16 +179,30 @@ def merge(text: str, spans: Iterable[Span], ignore_labels: bool = False) -> list
             end -= 1
         if start >= end:
             continue
-        # The tokenizer leaves out the combining characters, like a decomposed accent.
-        while end < len(text) and unicodedata.combining(text[end]):
-            end += 1
-        if merged:
-            last = merged[-1]
-            if (ignore_labels or label == last.label) and not text[last.end : start].strip():
-                merged[-1] = Span(last.start, end, last.label)
+        if joined:
+            last = joined[-1]
+            gap = text[last.end : start]
+            if not gap.strip() and (
+                ignore_labels or (label == last.label and not LINE_BREAK.search(gap))
+            ):
+                joined[-1] = Span(last.start, end, last.label)
                 continue
-        merged.append(Span(start, end, label))
-    return merged
+        joined.append(Span(start, end, label))
+    return joined
+
+
+def _inside_word(text: str, position: int) -> bool:
+    """Tell if the characters before and after this position belong to the same word."""
+    before, after = text[position - 1], text[position]
+    # A combining mark is never separated from its base, whatever the script.
+    return unicodedata.category(after)[0] == "M" or (_in_word(before) and _in_word(after))
+
+
+def _in_word(char: str) -> bool:
+    category = unicodedata.category(char)
+    return (category[0] in "LN" or category in ("Mn", "Mc")) and not unicodedata.name(
+        char, ""
+    ).startswith(NOT_IN_WORDS)
 
 
 def mask(text: str, spans: Iterable[Span], aggregate: bool = True) -> str:

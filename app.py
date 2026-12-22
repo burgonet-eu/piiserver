@@ -2,14 +2,18 @@
 
 import base64
 import binascii
+import json
 import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from pydantic import BaseModel, Field
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from pydantic import AfterValidator, BaseModel, Field
+from pydantic_core import PydanticCustomError
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -79,6 +83,15 @@ app = FastAPI(title="Piiranha Server", version="0.3.0", lifespan=lifespan)
 app.add_middleware(BodyLimit, max_size=Settings().max_body_size)
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError) -> Response:
+    """Same answer as FastAPI, which fails if the input has unpaired surrogates."""
+    content = json.dumps(
+        {"detail": jsonable_encoder(exc.errors())}, ensure_ascii=False, separators=(",", ":")
+    )
+    return Response(content.encode(errors="replace"), 422, media_type="application/json")
+
+
 def get_detector(request: Request) -> Detector:
     return request.app.state.detector
 
@@ -86,19 +99,31 @@ def get_detector(request: Request) -> Detector:
 DetectorDep = Annotated[Detector, Depends(get_detector)]
 
 
+def check_unicode(text: str) -> str:
+    """Refuse the unpaired surrogates, valid in JSON but impossible to encode."""
+    try:
+        text.encode()
+    except UnicodeEncodeError as e:
+        raise PydanticCustomError("unpaired_surrogate", "Unpaired surrogate in the text") from e
+    return text
+
+
+Text = Annotated[str, AfterValidator(check_unicode)]
+
+
 class LabelFilter(BaseModel):
     # An empty list would silently disable the detection.
-    labels: list[str] | None = Field(
+    labels: list[Text] | None = Field(
         default=None, min_length=1, description="Only detect these types of PII (default: all)"
     )
 
 
 class TextInput(LabelFilter):
-    text: str
+    text: Text
 
 
 class AnalyzeInput(LabelFilter):
-    texts: list[str]
+    texts: list[Text]
 
 
 class PiiSpan(BaseModel):

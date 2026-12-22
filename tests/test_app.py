@@ -1,6 +1,7 @@
 """Tests of the API and of the masking, without the model."""
 
 import base64
+import json
 import re
 
 import pytest
@@ -164,3 +165,82 @@ def test_body_too_large(client):
         assert response.json() == {
             "detail": f"Request body larger than {limit} bytes (MAX_BODY_SIZE)"
         }
+
+
+@pytest.mark.parametrize("path", ["/analyze", "/check-pii", "/check-pii-base64", "/mask-pii"])
+def test_unpaired_surrogate(client, path):
+    def post(body):
+        # Escaped in ASCII by `json.dumps`, which httpx doesn't do.
+        headers = {"Content-Type": "application/json"}
+        return client.post(path, content=json.dumps(body), headers=headers)
+
+    valid = {"text": "", "texts": []}
+    response = post({"text": "a \ud800", "texts": ["", "a \ud800"]})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["type"] == "unpaired_surrogate"
+    assert post(valid | {"labels": ["\udc00"]}).status_code == 422
+    # Repeated in the errors of FastAPI.
+    assert post({"text": ["\ud800"], "texts": "\ud800"}).status_code == 422
+    assert post({"\ud800": ""}).status_code == 422
+    # A pair is valid.
+    emoji = b64("👋".encode()) if path == "/check-pii-base64" else "👋"
+    assert post({"text": emoji, "texts": [emoji]}).status_code == 200
+
+
+def test_validation_error_format(client):
+    response = client.post("/check-pii", json={"text": 1})
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {
+        "detail": [
+            {
+                "type": "string_type",
+                "loc": ["body", "text"],
+                "msg": "Input should be a valid string",
+                "input": 1,
+            }
+        ]
+    }
+
+
+def test_line_breaks():
+    text = "a@x.fr\n b@x.fr  c@x.fr"
+    spans = [Span(0, 6, "I-EMAIL"), Span(7, 14, "I-EMAIL"), Span(15, 22, "I-EMAIL")]
+    assert merge(text, spans) == [Span(0, 6, "I-EMAIL"), Span(8, 22, "I-EMAIL")]
+    assert mask(text, spans, aggregate=False) == "[I-EMAIL]\n [I-EMAIL]"
+    assert mask(text, spans) == "[redacted]"
+
+
+@pytest.mark.parametrize(
+    ("text", "found", "expected"),
+    [
+        ("rue de la Paix, 2", ["la P"], ["la Paix"]),
+        ("l'été2024!", ["t"], ["été2024"]),
+        ("jean.dupont@x.fr", ["upon"], ["dupont"]),
+        # Decomposed accents.
+        ("xRene\u0301e y", ["ene"], ["xRene\u0301e"]),
+        ("हिन्दी में", ["न"], ["हिन्दी"]),
+        # Punctuation doesn't touch a word.
+        ("Paris, (Lyon)", [", ("], [", ("]),
+        # No spaces between the words: only the combining marks are added.
+        ("私は田中太郎です", ["田中"], ["田中"]),
+        ("ผมชื่อสมชายครับ", ["ช"], ["ชื่"]),
+        # A change to such a script ends a word.
+        ("私はJeanです", ["ea"], ["Jean"]),
+        ("김철수는 학생", ["철"], ["김철수는"]),
+        ("❤\ufe0fJean👋🏽", ["ea"], ["Jean"]),
+        # Both parts of the word.
+        ("Jean-Dupont", ["J", "n"], ["Jean"]),
+    ],
+)
+def test_words_are_not_cut(text, found, expected):
+    def span(part):
+        return Span(text.index(part), text.index(part) + len(part), "A")
+
+    assert merge(text, map(span, found)) == [span(part) for part in expected]
+
+
+def test_words_are_shared_between_labels():
+    text = "xJeanyDupontz"
+    spans = [Span(1, 5, "FIRST"), Span(6, 12, "LAST")]
+    assert merge(text, spans) == [Span(0, 6, "FIRST"), Span(6, 13, "LAST")]
+    assert mask(text, spans) == "[redacted]"

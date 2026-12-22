@@ -64,7 +64,9 @@ content-type: application/json
 {"results":[{"spans":[{"start":6,"end":27,"label":"EMAIL"}]},{"spans":[]}]}
 ```
 
-The spans are sorted, don't overlap, and exclude the surrounding spaces. Consecutive PII of the same type, only separated by spaces or line breaks, make a single span.
+The spans are sorted, don't overlap, and exclude the surrounding spaces. Consecutive PII of the same type make a single span if they are only separated by spaces, but not by line breaks.
+
+A span never cuts a word: it is extended to all the adjacent letters, digits and combining marks, up to the next span. Scripts written without spaces (Chinese, Japanese, Thai, Lao, Khmer, Burmese, Tibetan) are an exception: it could take a whole sentence, so spans are not extended over their letters. `/mask-pii` follows the same rules, but `[redacted]` also covers consecutive PII of different types or lines.
 
 **`start` (included) and `end` (excluded) count Unicode code points**, like the indices of a Python string: neither UTF-8 bytes (Rust, Go) nor UTF-16 code units (JavaScript, Java). In Rust, convert them with `text.char_indices()`, or use `text.chars().skip(start).take(end - start)`; don't slice `&text[start..end]`.
 
@@ -80,7 +82,7 @@ curl -X POST "http://localhost:8000/check-pii" -H "Content-Type: application/jso
 -d '{"text":"I live in Paris", "labels":["CREDITCARDNUMBER"]}'
 ```
 
-An unknown label, or an empty list, is refused with a 422.
+An unknown label, or an empty list, is refused with a 422. So is a text with an unpaired surrogate, such as `"\ud800"`, on all endpoints.
 
 ### Check PII
 `POST /check-pii`

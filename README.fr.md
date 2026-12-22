@@ -53,7 +53,9 @@ content-type: application/json
 {"results":[{"spans":[{"start":6,"end":27,"label":"EMAIL"}]},{"spans":[]}]}
 ```
 
-Les positions sont triées, ne se chevauchent pas et excluent les espaces autour des PII. Des PII consécutives du même type, seulement séparées par des espaces ou des retours à la ligne, sont regroupées.
+Les positions sont triées, ne se chevauchent pas et excluent les espaces autour des PII. Des PII consécutives du même type sont regroupées si elles ne sont séparées que par des espaces, mais pas par des retours à la ligne.
+
+Un mot n'est jamais coupé : la sélection est étendue à toutes les lettres, chiffres et diacritiques adjacents, jusqu'à la PII suivante. Les écritures sans espaces (chinois, japonais, thaï, lao, khmer, birman, tibétain) font exception : une phrase entière pourrait être prise, la sélection n'est donc pas étendue sur leurs lettres. `/mask-pii` suit les mêmes règles, mais `[redacted]` couvre aussi des PII consécutives de types ou de lignes différents.
 
 **`start` (inclus) et `end` (exclu) comptent des points de code Unicode**, comme les indices d'une chaîne Python : ni des octets UTF-8 (Rust, Go), ni des unités UTF-16 (JavaScript, Java). En Rust, convertissez-les avec `text.char_indices()`, ou utilisez `text.chars().skip(start).take(end - start)` ; ne découpez pas avec `&text[start..end]`.
 
@@ -69,7 +71,7 @@ curl -X POST "http://localhost:8000/check-pii" -H "Content-Type: application/jso
 -d '{"text":"I live in Paris", "labels":["CREDITCARDNUMBER"]}'
 ```
 
-Un type inconnu, ou une liste vide, est refusé avec une erreur 422.
+Un type inconnu, ou une liste vide, est refusé avec une erreur 422. De même pour un texte contenant un surrogate isolé, comme `"\ud800"`, sur tous les points d'accès.
 
 ### Vérifier PII
 `POST /check-pii`

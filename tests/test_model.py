@@ -59,3 +59,15 @@ def test_analyze(detector):
 def test_labels(detector):
     assert len(detector.labels) == 17
     assert {"CREDITCARDNUMBER", "CITY", "EMAIL", "GIVENNAME"} <= set(detector.labels)
+
+
+def test_words_and_lines(detector):
+    text = (
+        "My name is Jean Dupont, I live at 12 rue de la Paix, 75002 Paris. My password is hunter2!x"
+    )
+    # The model only finds the `P` of `Paix`.
+    assert mask(text, detector.find(text, ["STREET"])) == text.replace("Paix", "[redacted]")
+    texts = ["a.martin@gmail.com\nb.durand@gmail.com"]
+    assert analyze(detector, texts) == [
+        [("a.martin@gmail.com", "EMAIL"), ("b.durand@gmail.com", "EMAIL")]
+    ]
