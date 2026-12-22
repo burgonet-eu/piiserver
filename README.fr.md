@@ -8,6 +8,7 @@ Un service basé sur FastAPI pour détecter et masquer les informations personne
 
 - Détection de PII : Vérifie si un texte contient des informations personnelles
 - Masquage de PII : Masque les PII détectées avec un marquage agrégé ou détaillé
+- Analyse de PII : Donne la position et le type des PII de plusieurs textes
 - Vérification de santé : Vérifie l'état du service
 - Découpage en tokens : Gère les longs textes en les divisant en segments de 256 tokens
 
@@ -39,6 +40,36 @@ content-type: application/json
 ```
 
 ## Points d'accès API
+
+### Analyser
+`POST /analyze`
+- Corps de la requête : `{"texts": ["premier texte", "second texte"], "labels": ["GIVENNAME", "EMAIL"]}` (`labels` est optionnel, voir [ci-dessous](#filtrer-par-type))
+- Retourne : les PII de chaque texte, dans le même ordre
+
+```bash
+% curl -X POST "http://localhost:8000/analyze" \
+-H "Content-Type: application/json" \
+-d '{"texts":["Été 👋 jean.dupont@gmail.com", "Lorem ipsum"]}'
+{"results":[{"spans":[{"start":6,"end":27,"label":"EMAIL"}]},{"spans":[]}]}
+```
+
+Les positions sont triées, ne se chevauchent pas et excluent les espaces autour des PII. Des PII consécutives du même type, seulement séparées par des espaces ou des retours à la ligne, sont regroupées.
+
+**`start` (inclus) et `end` (exclu) comptent des points de code Unicode**, comme les indices d'une chaîne Python : ni des octets UTF-8 (Rust, Go), ni des unités UTF-16 (JavaScript, Java). En Rust, convertissez-les avec `text.char_indices()`, ou utilisez `text.chars().skip(start).take(end - start)` ; ne découpez pas avec `&text[start..end]`.
+
+### Types de PII
+`GET /labels`
+- Retourne : les types de PII reconnus, `{"labels": ["ACCOUNTNUM", "BUILDINGNUM", "CITY", ...]}`
+
+### Filtrer par type
+`/analyze`, `/check-pii`, `/check-pii-base64` et `/mask-pii` acceptent une liste optionnelle `labels` dans le corps de la requête, pour ignorer les autres types de PII. Par exemple, pour bloquer les numéros de carte bancaire mais laisser passer les villes :
+
+```bash
+curl -X POST "http://localhost:8000/check-pii" -H "Content-Type: application/json" \
+-d '{"text":"I live in Paris", "labels":["CREDITCARDNUMBER"]}'
+```
+
+Un type inconnu, ou une liste vide, est refusé avec une erreur 422.
 
 ### Vérifier PII
 `POST /check-pii`
@@ -76,6 +107,9 @@ Il se configure par variables d'environnement :
 | `HOST`, `PORT` | `0.0.0.0`, `8000` | Adresse d'écoute |
 | `PII_MODEL` | `iiiorg/piiranha-v1-detect-personal-information` | Modèle Hugging Face, ou répertoire local |
 | `PII_MODEL_REVISION` | figée pour le modèle par défaut | Révision du modèle |
+| `MAX_BODY_SIZE` | `10000000` | Taille maximale d'une requête, en octets. Au-delà, la réponse est une erreur 413 |
+
+La valeur par défaut de `MAX_BODY_SIZE` accepte des documents de plusieurs centaines de pages. Le temps de traitement est proportionnel à la longueur du texte : réduisez la limite si de longues requêtes bloquent trop longtemps les autres.
 
 Les exemples de [Burgonet Gateway](https://github.com/burgonet-eu/gateway) attendent le service sur le port 8001 : `PORT=8001 uv run app.py`.
 

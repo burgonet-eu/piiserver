@@ -11,6 +11,7 @@ A FastAPI-based service for detecting and masking Personally Identifiable Inform
 
 - PII Detection: Check if text contains any PII
 - PII Masking: Mask detected PII with either aggregated or detailed redaction
+- PII Analysis: Get the position and type of the PII in several texts
 - Health Check: Verify service status
 - Token Chunking: Handles long texts by splitting into overlapping 256-token windows
 
@@ -51,6 +52,36 @@ content-type: application/json
 
 ## API Endpoints
 
+### Analyze
+`POST /analyze`
+- Request body: `{"texts": ["first text", "second text"], "labels": ["GIVENNAME", "EMAIL"]}` (`labels` is optional, see [below](#filter-by-type))
+- Returns: the PII of each text, in the same order
+
+```bash
+% curl -X POST "http://localhost:8000/analyze" \
+-H "Content-Type: application/json" \
+-d '{"texts":["Été 👋 jean.dupont@gmail.com", "Lorem ipsum"]}'
+{"results":[{"spans":[{"start":6,"end":27,"label":"EMAIL"}]},{"spans":[]}]}
+```
+
+The spans are sorted, don't overlap, and exclude the surrounding spaces. Consecutive PII of the same type, only separated by spaces or line breaks, make a single span.
+
+**`start` (included) and `end` (excluded) count Unicode code points**, like the indices of a Python string: neither UTF-8 bytes (Rust, Go) nor UTF-16 code units (JavaScript, Java). In Rust, convert them with `text.char_indices()`, or use `text.chars().skip(start).take(end - start)`; don't slice `&text[start..end]`.
+
+### Labels
+`GET /labels`
+- Returns: the supported types of PII, `{"labels": ["ACCOUNTNUM", "BUILDINGNUM", "CITY", ...]}`
+
+### Filter by type
+`/analyze`, `/check-pii`, `/check-pii-base64` and `/mask-pii` accept an optional `labels` list in the request body, to ignore the other types of PII. For example, to block credit card numbers but let cities through:
+
+```bash
+curl -X POST "http://localhost:8000/check-pii" -H "Content-Type: application/json" \
+-d '{"text":"I live in Paris", "labels":["CREDITCARDNUMBER"]}'
+```
+
+An unknown label, or an empty list, is refused with a 422.
+
 ### Check PII
 `POST /check-pii`
 - Request body: `{"text": "your text here"}`
@@ -87,6 +118,9 @@ It is configured with environment variables:
 | `HOST`, `PORT` | `0.0.0.0`, `8000` | Listening address |
 | `PII_MODEL` | `iiiorg/piiranha-v1-detect-personal-information` | Hugging Face model, or local directory |
 | `PII_MODEL_REVISION` | pinned for the default model | Revision of the model |
+| `MAX_BODY_SIZE` | `10000000` | Maximum size of a request, in bytes. Larger ones get a 413 |
+
+The default `MAX_BODY_SIZE` accepts documents of several hundred pages. The processing time is proportional to the length of the text: lower the limit if long requests would block the others for too long.
 
 The examples of [Burgonet Gateway](https://github.com/burgonet-eu/gateway) expect the service on port 8001: `PORT=8001 uv run app.py`.
 

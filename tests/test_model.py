@@ -3,7 +3,7 @@
 import pytest
 
 import app as app_module
-from detector import mask
+from detector import mask, merge
 
 pytestmark = pytest.mark.model
 
@@ -33,3 +33,29 @@ def test_long_text(detector):
     assert detector.contains_pii(text)
     expected = text.replace("jean@example.com", "[redacted]")
     assert mask(text, detector.find(text)) == expected
+
+
+def analyze(detector, texts, labels=None):
+    return [
+        [(text[span.start : span.end], span.entity) for span in merge(text, spans)]
+        for text, spans in zip(texts, detector.find_all(texts, labels), strict=True)
+    ]
+
+
+def test_analyze(detector):
+    """The texts are batched, and the offsets are right after emojis and accents."""
+    email = ("jean.dupont@gmail.com", "EMAIL")
+    texts = [
+        "👨‍👩‍👧 Été à 日本: my email is jean.dupont@gmail.com.",
+        "",
+        f"{LOREM * 40}My email is jean.dupont@gmail.com.",
+        "Lorem ipsum dolor sit amet",
+    ]
+    assert analyze(detector, texts) == [[email], [], [email], []]
+    assert analyze(detector, texts, ["EMAIL"]) == [[email], [], [email], []]
+    assert analyze(detector, texts, ["CITY"]) == [[], [], [], []]
+
+
+def test_labels(detector):
+    assert len(detector.labels) == 17
+    assert {"CREDITCARDNUMBER", "CITY", "EMAIL", "GIVENNAME"} <= set(detector.labels)

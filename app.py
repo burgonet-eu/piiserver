@@ -9,9 +9,11 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from detector import Detector, mask
+from detector import Detector, mask, merge
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -28,6 +30,8 @@ class Settings:
         self.revision = os.getenv("PII_MODEL_REVISION", default_revision)
         self.host = os.getenv("HOST", "0.0.0.0")
         self.port = int(os.getenv("PORT", "8000"))
+        # In bytes. Hundreds of pages, even with non-ASCII characters escaped in JSON.
+        self.max_body_size = int(os.getenv("MAX_BODY_SIZE", "10000000"))
 
 
 def load_detector() -> Detector:
@@ -42,7 +46,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="Piiranha Server", version="0.2.0", lifespan=lifespan)
+class BodyLimit:
+    """Middleware refusing the large requests before they are held in memory.
+
+    Unlike the `max_body_size` of FastAPI, it always answers in JSON and gives the limit.
+    """
+
+    def __init__(self, app: ASGIApp, max_size: int) -> None:
+        self.app = app
+        self.max_size = max_size
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        # The header may be missing: the bytes received are counted too.
+        declared = int(Headers(scope=scope).get("content-length", 0))
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive() if declared <= self.max_size else {}
+            received += len(message.get("body", b""))
+            if max(declared, received) > self.max_size:
+                detail = f"Request body larger than {self.max_size} bytes (MAX_BODY_SIZE)"
+                raise HTTPException(status_code=413, detail=detail)
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+app = FastAPI(title="Piiranha Server", version="0.3.0", lifespan=lifespan)
+app.add_middleware(BodyLimit, max_size=Settings().max_body_size)
 
 
 def get_detector(request: Request) -> Detector:
@@ -52,8 +86,37 @@ def get_detector(request: Request) -> Detector:
 DetectorDep = Annotated[Detector, Depends(get_detector)]
 
 
-class TextInput(BaseModel):
+class LabelFilter(BaseModel):
+    # An empty list would silently disable the detection.
+    labels: list[str] | None = Field(
+        default=None, min_length=1, description="Only detect these types of PII (default: all)"
+    )
+
+
+class TextInput(LabelFilter):
     text: str
+
+
+class AnalyzeInput(LabelFilter):
+    texts: list[str]
+
+
+class PiiSpan(BaseModel):
+    start: int = Field(description="Position of the first character, in Unicode code points")
+    end: int = Field(description="Position after the last character, in Unicode code points")
+    label: str
+
+
+class TextAnalysis(BaseModel):
+    spans: list[PiiSpan]
+
+
+class AnalyzeResult(BaseModel):
+    results: list[TextAnalysis]
+
+
+class Labels(BaseModel):
+    labels: list[str]
 
 
 class CheckResult(BaseModel):
@@ -72,8 +135,16 @@ class Health(BaseModel):
     status: str = "OK"
 
 
-def check(text: str, detector: Detector) -> CheckResult:
-    if detector.contains_pii(text):
+def check_labels(body: LabelFilter, detector: Detector) -> None:
+    unknown = sorted(set(body.labels or []) - set(detector.labels))
+    if unknown:
+        detail = f"Unknown labels: {', '.join(unknown)}. Valid labels: {', '.join(detector.labels)}"
+        raise HTTPException(status_code=422, detail=detail)
+
+
+def check(text: str, body: TextInput, detector: Detector) -> CheckResult:
+    check_labels(body, detector)
+    if detector.contains_pii(text, body.labels):
         raise HTTPException(status_code=400, detail="PII detected in input")
     return CheckResult()
 
@@ -85,7 +156,7 @@ def check(text: str, detector: Detector) -> CheckResult:
 @app.post("/check-pii")
 def check_pii(body: TextInput, detector: DetectorDep) -> CheckResult:
     """Answer 200 if the text contains no PII, 400 otherwise."""
-    return check(body.text, detector)
+    return check(body.text, body, detector)
 
 
 @app.post("/check-pii-base64")
@@ -95,7 +166,7 @@ def check_pii_base64(body: TextInput, detector: DetectorDep) -> CheckResult:
         text = base64.b64decode(body.text, validate=True).decode("utf-8")
     except (binascii.Error, ValueError) as e:
         raise HTTPException(status_code=422, detail="Invalid base64 or UTF-8 text") from e
-    return check(text, detector)
+    return check(text, body, detector)
 
 
 @app.post("/mask-pii")
@@ -103,12 +174,41 @@ def mask_pii(
     body: TextInput, detector: DetectorDep, aggregate_redaction: bool = True
 ) -> MaskResult:
     """Replace the PII by `[redacted]`, or by its type without `aggregate_redaction`."""
-    spans = detector.find(body.text)
+    check_labels(body, detector)
+    spans = detector.find(body.text, body.labels)
     return MaskResult(
         original_text=body.text,
         masked_text=mask(body.text, spans, aggregate_redaction),
         aggregate_redaction=aggregate_redaction,
     )
+
+
+@app.post("/analyze")
+def analyze(body: AnalyzeInput, detector: DetectorDep) -> AnalyzeResult:
+    """Return the position and type of the PII of each text, in the same order.
+
+    Positions count Unicode code points: neither UTF-8 bytes nor UTF-16 code units.
+    """
+    check_labels(body, detector)
+    return AnalyzeResult(
+        results=[
+            TextAnalysis(
+                spans=[
+                    PiiSpan(start=span.start, end=span.end, label=span.entity)
+                    for span in merge(text, spans)
+                ]
+            )
+            for text, spans in zip(
+                body.texts, detector.find_all(body.texts, body.labels), strict=True
+            )
+        ]
+    )
+
+
+@app.get("/labels")
+async def list_labels(detector: DetectorDep) -> Labels:
+    """Return the types of PII that can be detected."""
+    return Labels(labels=detector.labels)
 
 
 @app.get("/health")

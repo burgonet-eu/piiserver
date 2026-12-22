@@ -1,25 +1,33 @@
 """PII detection with a token classification model."""
 
-from collections.abc import Iterable, Iterator
+import unicodedata
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from threading import Lock
 from typing import NamedTuple
 
 import torch
+from torch.nn.utils.rnn import pad_sequence
 from transformers import AutoModelForTokenClassification, AutoTokenizer
 
 # Context length of the model, including the 2 special tokens.
 WINDOW_TOKENS = 256
 # Tokens shared by consecutive windows, so that PII is never cut from its context.
 OVERLAP_TOKENS = 32
-BATCH_SIZE = 8
+# Size of a batch, padding included: 8 full windows, or more shorter ones.
+BATCH_TOKENS = 8 * WINDOW_TOKENS
 
 
 class Span(NamedTuple):
-    """Part of a text, in characters, classified as PII."""
+    """Part of a text classified as PII. Positions are in characters (Unicode code points)."""
 
     start: int
     end: int
     label: str
+
+    @property
+    def entity(self) -> str:
+        """Label without the prefix of the model."""
+        return self.label.removeprefix("I-")
 
 
 class Detector:
@@ -28,65 +36,122 @@ class Detector:
         self.tokenizer = AutoTokenizer.from_pretrained(model_name, revision=revision)
         model = AutoModelForTokenClassification.from_pretrained(model_name, revision=revision)
         self.model = model.to(self.device).eval()
+        self.labels = sorted(
+            {Span(0, 0, label).entity for label in model.config.id2label.values() if label != "O"}
+        )
         # Concurrent inferences would compete for the same cores.
         self._lock = Lock()
 
-    def contains_pii(self, text: str) -> bool:
-        return any(True for _ in self._classify(text))
+    def contains_pii(self, text: str, labels: Collection[str] | None = None) -> bool:
+        return any(True for _ in self._classify([text], labels))
 
-    def find(self, text: str) -> list[Span]:
-        return list(self._classify(text))
+    def find(self, text: str, labels: Collection[str] | None = None) -> list[Span]:
+        return self.find_all([text], labels)[0]
 
-    def _classify(self, text: str) -> Iterator[Span]:
-        """Yield the tokens classified as PII. Those in an overlap may be repeated."""
-        encoded = self.tokenizer(
-            text,
-            max_length=WINDOW_TOKENS,
-            truncation=True,
-            stride=OVERLAP_TOKENS,
-            return_overflowing_tokens=True,
-            return_offsets_mapping=True,
-            padding=True,
-            return_tensors="pt",
-        )
-        for first in range(0, len(encoded["input_ids"]), BATCH_SIZE):
-            batch = slice(first, first + BATCH_SIZE)
-            with self._lock, torch.inference_mode():
-                logits = self.model(
-                    input_ids=encoded["input_ids"][batch].to(self.device),
-                    attention_mask=encoded["attention_mask"][batch].to(self.device),
-                ).logits
-            for labels, offsets in zip(
-                logits.argmax(-1).tolist(), encoded["offset_mapping"][batch].tolist(), strict=True
+    def find_all(
+        self, texts: Sequence[str], labels: Collection[str] | None = None
+    ) -> list[list[Span]]:
+        """Return the PII tokens of each text, to be merged with `merge`."""
+        found: list[list[Span]] = [[] for _ in texts]
+        for index, span in self._classify(texts, labels):
+            found[index].append(span)
+        return found
+
+    def _classify(
+        self, texts: Sequence[str], labels: Collection[str] | None
+    ) -> Iterator[tuple[int, Span]]:
+        """Yield the tokens classified as PII, with the index of their text.
+
+        Tokens in an overlap may be repeated, with different labels if the windows disagree.
+        Filtering the labels here, before merging, keeps a token if any window gave it a
+        requested label: the other window can't hide it.
+        """
+        if not texts:
+            return
+        # The tokenizer isn't thread safe when its truncation settings change.
+        with self._lock:
+            encoded = self.tokenizer(
+                list(texts),
+                max_length=WINDOW_TOKENS,
+                truncation=True,
+                stride=OVERLAP_TOKENS,
+                return_overflowing_tokens=True,
+                return_offsets_mapping=True,
+            )
+        windows = [
+            window
+            for window in zip(
+                encoded["overflow_to_sample_mapping"],
+                encoded["input_ids"],
+                encoded["offset_mapping"],
+                strict=True,
+            )
+            # Special tokens have an empty span: skip the texts without any other token.
+            if any(start < end for start, end in window[2])
+        ]
+        # Batch windows of similar lengths, whatever their text, to limit the padding.
+        windows.sort(key=lambda window: len(window[1]), reverse=True)
+        first = 0
+        while first < len(windows):
+            batch = windows[first : first + BATCH_TOKENS // len(windows[first][1])]
+            first += len(batch)
+            for (index, _, offsets), label_ids in zip(
+                batch, self._predict([ids for _, ids, _ in batch]), strict=True
             ):
-                for label_id, (start, end) in zip(labels, offsets, strict=True):
-                    label = self.model.config.id2label[label_id]
-                    # Special tokens have an empty span.
-                    if start < end and label != "O":
-                        yield Span(start, end, label)
+                # Shorter than the padded predictions.
+                for label_id, (start, end) in zip(label_ids, offsets, strict=False):
+                    span = Span(start, end, self.model.config.id2label[label_id])
+                    if (
+                        start < end
+                        and span.label != "O"
+                        and (labels is None or span.entity in labels)
+                    ):
+                        yield index, span
+
+    def _predict(self, windows: list[list[int]]) -> list[list[int]]:
+        """Return the label id of each token, including the padding."""
+        input_ids = pad_sequence(
+            [torch.tensor(ids) for ids in windows],
+            batch_first=True,
+            padding_value=self.tokenizer.pad_token_id,
+        )
+        attention_mask = pad_sequence(
+            [torch.ones(len(ids), dtype=torch.long) for ids in windows], batch_first=True
+        )
+        with self._lock, torch.inference_mode():
+            logits = self.model(
+                input_ids=input_ids.to(self.device), attention_mask=attention_mask.to(self.device)
+            ).logits
+        return logits.argmax(-1).tolist()
 
 
-def merge(text: str, spans: Iterable[Span], ignore_labels: bool) -> list[Span]:
+def merge(text: str, spans: Iterable[Span], ignore_labels: bool = False) -> list[Span]:
     """Merge the spans that overlap, or are only separated by spaces.
 
     Spans with different labels are kept apart, unless `ignore_labels` is set.
+    The result is sorted, without overlaps nor surrounding spaces.
     """
     merged: list[Span] = []
     for start, end, label in sorted(spans):
+        if merged:
+            # In an overlap, both windows may classify a token differently.
+            start = max(start, merged[-1].end)
         # Tokens include the space before the word.
         while start < end and text[start].isspace():
             start += 1
+        while start < end and text[end - 1].isspace():
+            end -= 1
+        if start >= end:
+            continue
+        # The tokenizer leaves out the combining characters, like a decomposed accent.
+        while end < len(text) and unicodedata.combining(text[end]):
+            end += 1
         if merged:
             last = merged[-1]
-            # In an overlap, both windows may classify a token differently.
-            start = max(start, last.end)
-            if start >= end:
-                continue
             if (ignore_labels or label == last.label) and not text[last.end : start].strip():
                 merged[-1] = Span(last.start, end, last.label)
                 continue
-        if start < end:
-            merged.append(Span(start, end, label))
+        merged.append(Span(start, end, label))
     return merged
 
 
