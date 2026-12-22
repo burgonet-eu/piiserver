@@ -12,7 +12,7 @@ A FastAPI-based service for detecting and masking Personally Identifiable Inform
 - PII Detection: Check if text contains any PII
 - PII Masking: Mask detected PII with either aggregated or detailed redaction
 - Health Check: Verify service status
-- Token Chunking: Handles long texts by splitting into 256-token chunks
+- Token Chunking: Handles long texts by splitting into overlapping 256-token windows
 
 ## Run it 
 
@@ -56,6 +56,10 @@ content-type: application/json
 - Request body: `{"text": "your text here"}`
 - Returns: 200 if no PII detected, 400 if PII detected
 
+### Check PII (base64)
+`POST /check-pii-base64`
+- Same as `/check-pii`, with the text encoded in base64 (422 if it is invalid)
+
 ### Mask PII
 `POST /mask-pii`
 - Request body: `{"text": "your text here"}`
@@ -68,17 +72,23 @@ content-type: application/json
 
 ## Running the Service
 
-1. Install dependencies:
+Requires [uv](https://docs.astral.sh/uv/).
+
 ```bash
-pip install fastapi uvicorn transformers torch
+uv run app.py
 ```
 
-2. Run the server:
-```bash
-python app.py
-```
+The service will be available at `http://localhost:8000`. The model (1.1 GB) is downloaded on first start.
 
-3. The service will be available at `http://localhost:8000`
+It is configured with environment variables:
+
+| Variable | Default | Description |
+|---|---|---|
+| `HOST`, `PORT` | `0.0.0.0`, `8000` | Listening address |
+| `PII_MODEL` | `iiiorg/piiranha-v1-detect-personal-information` | Hugging Face model, or local directory |
+| `PII_MODEL_REVISION` | pinned for the default model | Revision of the model |
+
+The examples of [Burgonet Gateway](https://github.com/burgonet-eu/gateway) expect the service on port 8001: `PORT=8001 uv run app.py`.
 
 ## Testing with curl
 
@@ -94,7 +104,13 @@ curl -X POST "http://localhost:8000/mask-pii" -H "Content-Type: application/json
 
 ## Development
 
-The service uses the [PII-Ranha](https://huggingface.co/iiiorg/piiranha-v1-detect-personal-information) model from Hugging Face.
+```bash
+uv run pytest -m "not model"   # without the model
+uv run pytest
+uv run ruff check && uv run ruff format --check
+```
+
+The service uses the [PII-Ranha](https://huggingface.co/iiiorg/piiranha-v1-detect-personal-information) model from Hugging Face. This model is licensed under CC BY-NC-ND 4.0, which excludes commercial use.
 
 
 ## Author & Enterprise Support

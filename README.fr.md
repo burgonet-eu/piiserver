@@ -45,6 +45,10 @@ content-type: application/json
 - Corps de la requête : `{"text": "votre texte ici"}`
 - Retourne : 200 si aucun PII détecté, 400 si PII détecté
 
+### Vérifier les PII (base64)
+`POST /check-pii-base64`
+- Identique à `/check-pii`, avec le texte encodé en base64 (422 s'il est invalide)
+
 ### Masquer PII
 `POST /mask-pii`
 - Corps de la requête : `{"text": "votre texte ici"}`
@@ -57,17 +61,23 @@ content-type: application/json
 
 ## Exécution du service
 
-1. Installer les dépendances :
+Nécessite [uv](https://docs.astral.sh/uv/).
+
 ```bash
-pip install fastapi uvicorn transformers torch
+uv run app.py
 ```
 
-2. Lancer le serveur :
-```bash
-python app.py
-```
+Le service sera disponible à l'adresse `http://localhost:8000`. Le modèle (1,1 Go) est téléchargé au premier démarrage.
 
-3. Le service sera disponible à l'adresse `http://localhost:8000`
+Il se configure par variables d'environnement :
+
+| Variable | Défaut | Description |
+|---|---|---|
+| `HOST`, `PORT` | `0.0.0.0`, `8000` | Adresse d'écoute |
+| `PII_MODEL` | `iiiorg/piiranha-v1-detect-personal-information` | Modèle Hugging Face, ou répertoire local |
+| `PII_MODEL_REVISION` | figée pour le modèle par défaut | Révision du modèle |
+
+Les exemples de [Burgonet Gateway](https://github.com/burgonet-eu/gateway) attendent le service sur le port 8001 : `PORT=8001 uv run app.py`.
 
 ## Test avec curl
 
@@ -83,7 +93,13 @@ curl -X POST "http://localhost:8000/mask-pii" -H "Content-Type: application/json
 
 ## Développement
 
-Le service utilise le modèle [PII-Ranha](https://huggingface.co/iiiorg/piiranha-v1-detect-personal-information) de Hugging Face.
+```bash
+uv run pytest -m "not model"   # sans le modèle
+uv run pytest
+uv run ruff check && uv run ruff format --check
+```
+
+Le service utilise le modèle [PII-Ranha](https://huggingface.co/iiiorg/piiranha-v1-detect-personal-information) de Hugging Face. Ce modèle est sous licence CC BY-NC-ND 4.0, qui exclut l'usage commercial.
 
 ## Auteur & Support Entreprise
 

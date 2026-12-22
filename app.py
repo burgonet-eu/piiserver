@@ -1,174 +1,123 @@
+"""HTTP service detecting and masking Personally Identifiable Information (PII)."""
+
 import base64
+import binascii
+import logging
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel
-import torch
-from transformers import AutoTokenizer, AutoModelForTokenClassification
 
-app = FastAPI()
+from detector import Detector, mask
 
-model_name = "iiiorg/piiranha-v1-detect-personal-information"
-model_name = "./models"
+logger = logging.getLogger("uvicorn.error")
 
 
-# Initialize PII detection model with better error handling
-try:
-    print("Loading PII detection model...")
-    model = AutoModelForTokenClassification.from_pretrained(model_name)
-    print("Model loaded successfully")
-    tokenizer = AutoTokenizer.from_pretrained(model_name)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model.to(device)
-    print("PII detection model loaded successfully")
-except Exception as e:
-    print(f"Failed to load PII detection model: {e}")
-    raise
+class Settings:
+    """Read from the environment when the server starts."""
+
+    def __init__(self) -> None:
+        self.model = os.getenv("PII_MODEL", "iiiorg/piiranha-v1-detect-personal-information")
+        # The default model is pinned, so that an update can't change the results.
+        default_revision = None
+        if "PII_MODEL" not in os.environ:
+            default_revision = "255acde67a2f34cf452eb42e365b24d2957352fc"
+        self.revision = os.getenv("PII_MODEL_REVISION", default_revision)
+        self.host = os.getenv("HOST", "0.0.0.0")
+        self.port = int(os.getenv("PORT", "8000"))
+
+
+def load_detector() -> Detector:
+    settings = Settings()
+    return Detector(settings.model, settings.revision)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    app.state.detector = load_detector()
+    logger.info("PII detection model loaded on %s", app.state.detector.device)
+    yield
+
+
+app = FastAPI(title="Piiranha Server", version="0.2.0", lifespan=lifespan)
+
+
+def get_detector(request: Request) -> Detector:
+    return request.app.state.detector
+
+
+DetectorDep = Annotated[Detector, Depends(get_detector)]
 
 
 class TextInput(BaseModel):
     text: str
 
 
-def contains_pii(text: str) -> bool:
-    """Check if text contains any PII using the PII detection model"""
-    MAX_TOKENS = 256
-    try:
-        # Split text into chunks of MAX_TOKENS tokens
-        tokens = tokenizer.encode(text, add_special_tokens=False)
-        chunks = [tokens[i:i + MAX_TOKENS] for i in range(0, len(tokens), MAX_TOKENS)]
-
-        for chunk in chunks:
-            # Convert chunk back to text
-            chunk_text = tokenizer.decode(chunk)
-
-            # Process each chunk
-            inputs = tokenizer(chunk_text, return_tensors="pt", truncation=True, padding=True)
-            inputs = {k: v.to(device) for k, v in inputs.items()}
-
-            with torch.no_grad():
-                outputs = model(**inputs)
-
-            predictions = torch.argmax(outputs.logits, dim=-1)
-            if any(label != model.config.label2id['O'] for label in predictions[0]):
-                return True
-
-        return False
-    except Exception as e:
-        print(f"Error in contains_pii: {e}")
-        return True  # Assume PII exists if we can't check
+class CheckResult(BaseModel):
+    status: str = "OK"
+    message: str = "No PII detected"
 
 
-def mask_pii(text: str, aggregate_redaction: bool = True) -> str:
-    """Mask PII in text using the PII detection model"""
-    MAX_TOKENS = 256
-    masked_text = list(text)
-
-    # Split text into chunks of MAX_TOKENS tokens
-    tokens = tokenizer.encode(text, add_special_tokens=False)
-    chunks = [tokens[i:i + MAX_TOKENS] for i in range(0, len(tokens), MAX_TOKENS)]
-
-    for chunk in chunks:
-        # Convert chunk back to text
-        chunk_text = tokenizer.decode(chunk)
-
-        # Process each chunk
-        inputs = tokenizer(chunk_text, return_tensors="pt", truncation=True, padding=True)
-        inputs = {k: v.to(device) for k, v in inputs.items()}
-
-        with torch.no_grad():
-            outputs = model(**inputs)
-
-        predictions = torch.argmax(outputs.logits, dim=-1)
-        encoded_inputs = tokenizer.encode_plus(chunk_text, return_offsets_mapping=True, add_special_tokens=True)
-        offset_mapping = encoded_inputs['offset_mapping']
-
-        is_redacting = False
-        redaction_start = 0
-        current_pii_type = ''
-
-        for i, (start, end) in enumerate(offset_mapping):
-            if start == end:  # Special token
-                continue
-
-            label = predictions[0][i].item()
-            if label != model.config.label2id['O']:  # Non-O label
-                pii_type = model.config.id2label[label]
-                if not is_redacting:
-                    is_redacting = True
-                    redaction_start = start
-                    current_pii_type = pii_type
-                elif not aggregate_redaction and pii_type != current_pii_type:
-                    apply_redaction(masked_text, redaction_start, start, current_pii_type, aggregate_redaction)
-                    redaction_start = start
-                    current_pii_type = pii_type
-            else:
-                if is_redacting:
-                    apply_redaction(masked_text, redaction_start, end, current_pii_type, aggregate_redaction)
-                    is_redacting = False
-
-        if is_redacting:
-            apply_redaction(masked_text, redaction_start, len(masked_text), current_pii_type, aggregate_redaction)
-
-    return ''.join(masked_text)
+class MaskResult(BaseModel):
+    status: str = "OK"
+    original_text: str
+    masked_text: str
+    aggregate_redaction: bool
 
 
-def apply_redaction(masked_text: list, start: int, end: int, pii_type: str, aggregate_redaction: bool):
-    """Apply redaction to a portion of text with better handling"""
-    try:
-        # Ensure we don't go out of bounds
-        start = max(0, min(start, len(masked_text)))
-        end = max(0, min(end, len(masked_text)))
+class Health(BaseModel):
+    status: str = "OK"
 
-        # Clear the text range
-        for j in range(start, end):
-            masked_text[j] = ''
 
-        # Apply the redaction marker
-        if start < len(masked_text):
-            if aggregate_redaction:
-                masked_text[start] = '[redacted]'
-            else:
-                masked_text[start] = f'[{pii_type}]'
-    except Exception as e:
-        print(f"Error in apply_redaction: {e}")
+def check(text: str, detector: Detector) -> CheckResult:
+    if detector.contains_pii(text):
+        raise HTTPException(status_code=400, detail="PII detected in input")
+    return CheckResult()
+
+
+# The endpoints running the model are not `async`: FastAPI runs them in a thread,
+# and the server keeps answering during the inference.
 
 
 @app.post("/check-pii")
-async def check_pii(input_data: TextInput):
-    """Endpoint to check for PII in input text"""
-    if contains_pii(input_data.text):
-        raise HTTPException(status_code=400, detail="PII detected in input")
-    return {"status": "OK", "message": "No PII detected"}
+def check_pii(body: TextInput, detector: DetectorDep) -> CheckResult:
+    """Answer 200 if the text contains no PII, 400 otherwise."""
+    return check(body.text, detector)
 
 
 @app.post("/check-pii-base64")
-async def check_pii(input_data: TextInput):
-    """Endpoint to check for PII in input text"""
-    text = base64.b64decode(input_data.text).decode('utf-8')
-    if contains_pii(text):
-        raise HTTPException(status_code=400, detail="PII detected in input")
-    return {"status": "OK", "message": "No PII detected"}
+def check_pii_base64(body: TextInput, detector: DetectorDep) -> CheckResult:
+    """Same as `/check-pii`, for a base64 encoded UTF-8 text."""
+    try:
+        text = base64.b64decode(body.text, validate=True).decode("utf-8")
+    except (binascii.Error, ValueError) as e:
+        raise HTTPException(status_code=422, detail="Invalid base64 or UTF-8 text") from e
+    return check(text, detector)
 
 
 @app.post("/mask-pii")
-async def mask_pii_endpoint(input_data: TextInput, aggregate_redaction: bool = True):
-    """Endpoint to mask PII in input text"""
-    masked_text = mask_pii(input_data.text, aggregate_redaction)
-    return {
-        "status": "OK",
-        "original_text": input_data.text,
-        "masked_text": masked_text,
-        "aggregate_redaction": aggregate_redaction
-    }
+def mask_pii(
+    body: TextInput, detector: DetectorDep, aggregate_redaction: bool = True
+) -> MaskResult:
+    """Replace the PII by `[redacted]`, or by its type without `aggregate_redaction`."""
+    spans = detector.find(body.text)
+    return MaskResult(
+        original_text=body.text,
+        masked_text=mask(body.text, spans, aggregate_redaction),
+        aggregate_redaction=aggregate_redaction,
+    )
 
 
 @app.get("/health")
-async def health_check():
-    """Health check endpoint"""
-    return {"status": "OK"}
+async def health_check() -> Health:
+    return Health()
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    settings = Settings()
+    uvicorn.run(app, host=settings.host, port=settings.port)

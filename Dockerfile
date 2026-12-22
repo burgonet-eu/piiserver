@@ -1,31 +1,29 @@
-# Use official Python 3.9 image
-FROM python:3.9-slim
+FROM python:3.13-slim
 
-# Set environment variables
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
-ENV HF_HOME="/hf_data/"
+COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /bin/uv
 
-# Set working directory
+ENV PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_HTTP_TIMEOUT=300 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    HF_HOME=/hf_data \
+    PATH="/app/.venv/bin:$PATH"
+
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    && rm -rf /var/lib/apt/lists/*
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-cache
 
-# Install Python dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# The model is part of the image: the container doesn't need Internet access.
+COPY app.py detector.py ./
+RUN python -c "import app; app.load_detector()"
+ENV HF_HUB_OFFLINE=1
 
-COPY download.py .
-RUN python3 download.py
+RUN useradd --system --no-create-home piiserver
+USER piiserver
 
-# Copy application c    ode
-COPY app.py app.py
-
-# Expose port
 EXPOSE 8000
+HEALTHCHECK --start-period=60s CMD ["python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/health')"]
 
-# Set entrypoint
 ENTRYPOINT ["python", "app.py"]
