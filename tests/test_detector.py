@@ -39,8 +39,9 @@ class StubModel:
         labels[input_ids == VOCAB.index("paris")] = 2
         labels[input_ids == VOCAB.index("edge")] = 1
         labels[:, 1][input_ids[:, 1] == VOCAB.index("edge")] = 2
-        # The padding must be ignored.
-        labels[attention_mask == 0] = 1
+        # Like the real model, which may classify the special tokens: they must be ignored.
+        for token in "[CLS]", "[SEP]", "[PAD]":
+            labels[input_ids == VOCAB.index(token)] = 1
         return SimpleNamespace(logits=torch.nn.functional.one_hot(labels, len(ID2LABEL)))
 
 
