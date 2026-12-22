@@ -22,16 +22,16 @@ def test_detection(detector):
 
 
 def test_mask(detector):
-    text = "Hello, my email is jean@example.com and I like skiing."
+    text = "Hello, my email is jean.dupont@gmail.com and I like skiing."
     assert mask(text, detector.find(text)) == "Hello, my email is [redacted] and I like skiing."
 
 
 def test_long_text(detector):
     """PII is found and masked at the right place after the first window."""
-    secret = "My email is jean@example.com."
+    secret = "My email is jean.dupont@gmail.com."
     text = f"{LOREM * 40}\n\n{secret}  {LOREM * 5}"
     assert detector.contains_pii(text)
-    expected = text.replace("jean@example.com", "[redacted]")
+    expected = text.replace("jean.dupont@gmail.com", "[redacted]")
     assert mask(text, detector.find(text)) == expected
 
 
