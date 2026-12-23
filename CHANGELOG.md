@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.6.0] - Unreleased
+## [0.6.0] - 2026-12-23
 
 ⚠️ Upgrade notes
 - Without a GPU, the default model is now used in its compressed version, with ONNX Runtime instead of PyTorch. It finds almost the same PII: in a small test, 34 of 40 full names instead of 35
