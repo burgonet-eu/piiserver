@@ -21,7 +21,7 @@ A FastAPI-based service for detecting and masking Personally Identifiable Inform
   docker run -p 8000:8000 ghcr.io/burgonet-eu/piiserver
 ```
 
-This image only uses the processor. With an NVIDIA GPU, use the one with its libraries, 4 GB larger:
+This image, for x86 and ARM, only uses the processor, with a compressed version of the model. With an NVIDIA GPU, use the one with PyTorch and the NVIDIA libraries, which is several GB larger and only for x86:
 
 ```bash
   docker run --gpus all -p 8000:8000 ghcr.io/burgonet-eu/piiserver:latest-gpu
@@ -149,16 +149,16 @@ Requires [uv](https://docs.astral.sh/uv/).
 uv run app.py
 ```
 
-On Linux, this installs the NVIDIA libraries. To do without them: `uv run --no-default-groups --group cpu app.py`.
+This uses [ONNX Runtime](https://onnxruntime.ai/) and the compressed version of the default model, on the processor. For an NVIDIA GPU, or for another model, use PyTorch: `uv run --group gpu app.py`. On Linux, it installs the NVIDIA libraries, which take several GB. Both find almost the same PII, but not exactly.
 
-The service will be available at `http://localhost:8000`. The model (1.2 GB) is downloaded on first start.
+The service will be available at `http://localhost:8000`. The model is downloaded on first start: 0.3 GB, or 1.2 GB for PyTorch.
 
 It is configured with environment variables:
 
 | Variable | Default | Description |
 |---|---|---|
 | `HOST`, `PORT` | `0.0.0.0`, `8000` | Listening address |
-| `PII_MODEL` | `bardsai/eu-pii-anonimization-multilang-v3` | Hugging Face model, or local directory |
+| `PII_MODEL` | `bardsai/eu-pii-anonimization-multilang-v3` | Hugging Face model, or local directory. Others than the default one need PyTorch |
 | `PII_MODEL_REVISION` | pinned for the default model | Revision of the model |
 | `PII_LABELS` | [see above](#labels) | Types of PII to detect, separated by commas |
 | `MAX_BODY_SIZE` | `10000000` | Maximum size of a request, in bytes. Larger ones get a 413 |
@@ -187,7 +187,7 @@ uv run pytest
 uv run ruff check && uv run ruff format --check
 ```
 
-The service uses the [EU PII Anonimization v3](https://huggingface.co/bardsai/eu-pii-anonimization-multilang-v3) model of bards.ai, from Hugging Face, licensed under Apache 2.0. The previous one still works, but its licence (CC BY-NC-ND 4.0) excludes commercial use: `PII_MODEL=iiiorg/piiranha-v1-detect-personal-information`.
+The service uses the [EU PII Anonimization v3](https://huggingface.co/bardsai/eu-pii-anonimization-multilang-v3) model of bards.ai, from Hugging Face, licensed under Apache 2.0. The previous one still works, but its licence (CC BY-NC-ND 4.0) excludes commercial use: `PII_MODEL=iiiorg/piiranha-v1-detect-personal-information uv run --group gpu app.py`.
 
 
 ## Author & Enterprise Support

@@ -12,25 +12,32 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        engine: [onnx, torch]
     env:
-      # Otherwise, `uv run` would install the NVIDIA libraries.
+      # Otherwise, `uv run` would remove PyTorch.
       UV_NO_SYNC: "1"
     steps:
       - uses: actions/checkout@v7
       - run: pipx install uv
-      - run: uv sync --locked --no-default-groups --group dev --group cpu
+      - run: uv sync --locked
+      # Without the NVIDIA libraries
+      - if: matrix.engine == 'torch'
+        run: |
+          uv pip install "torch>=2.16" --index-url https://download.pytorch.org/whl/cpu
+          uv pip install "transformers>=5.27"
       - run: uv run ruff check
       - run: uv run ruff format --check
       - uses: actions/cache@v6
         with:
           path: ~/.cache/huggingface
-          key: model-${{ hashFiles('app.py') }}
+          key: model-${{ matrix.engine }}-${{ hashFiles('models.py') }}
       - run: uv run pytest
 
   image:
     needs: test
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
@@ -38,9 +45,15 @@ jobs:
       matrix:
         include:
           - torch: cpu
-            suffix: ""
+            suffix: "-amd64"
+            os: ubuntu-24.04
+          - torch: cpu
+            suffix: "-arm64"
+            os: ubuntu-24.04-arm
           - torch: gpu
             suffix: "-gpu"
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: docker/login-action@v4
@@ -51,7 +64,24 @@ jobs:
       - uses: docker/build-push-action@v7
         with:
           push: true
+          provenance: false
           build-args: TORCH=${{ matrix.torch }}
-          tags: |
-            ghcr.io/${{ github.repository }}:latest${{ matrix.suffix }}
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}${{ matrix.suffix }}
+          tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}${{ matrix.suffix }}
+
+  # `latest` only changes once all the images are published.
+  image-tags:
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          image="ghcr.io/${{ github.repository }}"
+          tag="$image:${{ github.ref_name }}"
+          docker buildx imagetools create -t "$tag" -t "$image:latest" "$tag-amd64" "$tag-arm64"
+          docker buildx imagetools create -t "$image:latest-gpu" "$tag-gpu"

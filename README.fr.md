@@ -18,7 +18,7 @@ Un service basé sur FastAPI pour détecter et masquer les informations personne
   docker run -p 8000:8000 ghcr.io/burgonet-eu/piiserver
 ```
 
-Cette image n'utilise que le processeur. Avec un GPU NVIDIA, utilisez celle qui contient ses bibliothèques, plus lourde de 4 Go :
+Cette image, pour x86 et ARM, n'utilise que le processeur, avec une version compressée du modèle. Avec un GPU NVIDIA, utilisez celle qui contient PyTorch et les bibliothèques NVIDIA, plus lourde de plusieurs Go et réservée à x86 :
 
 ```bash
   docker run --gpus all -p 8000:8000 ghcr.io/burgonet-eu/piiserver:latest-gpu
@@ -144,16 +144,16 @@ Nécessite [uv](https://docs.astral.sh/uv/).
 uv run app.py
 ```
 
-Sous Linux, cette commande installe les bibliothèques NVIDIA. Pour s'en passer : `uv run --no-default-groups --group cpu app.py`.
+Cette commande utilise [ONNX Runtime](https://onnxruntime.ai/) et la version compressée du modèle par défaut, sur le processeur. Pour un GPU NVIDIA, ou pour un autre modèle, utilisez PyTorch : `uv run --group gpu app.py`. Sous Linux, cela installe les bibliothèques NVIDIA, qui prennent plusieurs Go. Les deux trouvent presque les mêmes PII, mais pas exactement.
 
-Le service sera disponible à l'adresse `http://localhost:8000`. Le modèle (1,2 Go) est téléchargé au premier démarrage.
+Le service sera disponible à l'adresse `http://localhost:8000`. Le modèle est téléchargé au premier démarrage : 0,3 Go, ou 1,2 Go pour PyTorch.
 
 Il se configure par variables d'environnement :
 
 | Variable | Défaut | Description |
 |---|---|---|
 | `HOST`, `PORT` | `0.0.0.0`, `8000` | Adresse d'écoute |
-| `PII_MODEL` | `bardsai/eu-pii-anonimization-multilang-v3` | Modèle Hugging Face, ou répertoire local |
+| `PII_MODEL` | `bardsai/eu-pii-anonimization-multilang-v3` | Modèle Hugging Face, ou répertoire local. Les autres que celui par défaut nécessitent PyTorch |
 | `PII_MODEL_REVISION` | figée pour le modèle par défaut | Révision du modèle |
 | `PII_LABELS` | [voir plus haut](#types-de-pii) | Types de PII à détecter, séparés par des virgules |
 | `MAX_BODY_SIZE` | `10000000` | Taille maximale d'une requête, en octets. Au-delà, la réponse est une erreur 413 |
@@ -182,7 +182,7 @@ uv run pytest
 uv run ruff check && uv run ruff format --check
 ```
 
-Le service utilise le modèle [EU PII Anonimization v3](https://huggingface.co/bardsai/eu-pii-anonimization-multilang-v3) de bards.ai, sur Hugging Face, sous licence Apache 2.0. Le précédent fonctionne toujours, mais sa licence (CC BY-NC-ND 4.0) exclut l'usage commercial : `PII_MODEL=iiiorg/piiranha-v1-detect-personal-information`.
+Le service utilise le modèle [EU PII Anonimization v3](https://huggingface.co/bardsai/eu-pii-anonimization-multilang-v3) de bards.ai, sur Hugging Face, sous licence Apache 2.0. Le précédent fonctionne toujours, mais sa licence (CC BY-NC-ND 4.0) exclut l'usage commercial : `PII_MODEL=iiiorg/piiranha-v1-detect-personal-information uv run --group gpu app.py`.
 
 ## Auteur & Support Entreprise
 

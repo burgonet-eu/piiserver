@@ -1,15 +1,13 @@
 """Tests of the windowing and batching, with a tiny tokenizer and a stub model."""
 
 import time
-from types import SimpleNamespace
 
+import numpy as np
 import pytest
-import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import WhitespaceSplit
 from tokenizers.processors import TemplateProcessing
-from transformers import PreTrainedTokenizerFast
 
 import detector as detector_module
 from detector import (
@@ -25,27 +23,29 @@ from detector import (
 )
 
 VOCAB = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "jean", "paris", "edge"]
-ID2LABEL = {0: "O", 1: "I-GIVENNAME", 2: "I-CITY"}
+LABELS = ["O", "I-GIVENNAME", "I-CITY"]
 
 
 class StubModel:
     """`edge` is a city at the beginning of a window, a name elsewhere."""
 
-    config = SimpleNamespace(id2label=ID2LABEL)
+    labels = LABELS
+    pad_id = 0
 
     def __init__(self):
         self.shapes = []
+        self.tokenizer = Tokenizer(
+            WordLevel({word: i for i, word in enumerate(VOCAB)}, unk_token="[UNK]")
+        )
+        self.tokenizer.pre_tokenizer = WhitespaceSplit()
+        self.tokenizer.post_processor = TemplateProcessing(
+            single="[CLS] $A [SEP]", special_tokens=[("[CLS]", 2), ("[SEP]", 3)]
+        )
 
-    def to(self, device):
-        return self
-
-    def eval(self):
-        return self
-
-    def __call__(self, input_ids, attention_mask):
-        assert torch.equal(attention_mask, (input_ids != 0).long())
-        self.shapes.append(tuple(input_ids.shape))
-        labels = torch.zeros_like(input_ids)
+    def logits(self, input_ids, attention_mask):
+        assert np.array_equal(attention_mask, input_ids != 0)
+        self.shapes.append(input_ids.shape)
+        labels = np.zeros_like(input_ids)
         labels[input_ids == VOCAB.index("jean")] = 1
         labels[input_ids == VOCAB.index("paris")] = 2
         labels[input_ids == VOCAB.index("edge")] = 1
@@ -53,30 +53,16 @@ class StubModel:
         # Like the real model, which may classify the special tokens: they must be ignored.
         for token in "[CLS]", "[SEP]", "[PAD]":
             labels[input_ids == VOCAB.index(token)] = 1
-        return SimpleNamespace(logits=torch.nn.functional.one_hot(labels, len(ID2LABEL)))
+        return np.eye(len(LABELS))[labels]
 
 
 @pytest.fixture
 def detector(monkeypatch):
-    backend = Tokenizer(WordLevel({word: i for i, word in enumerate(VOCAB)}, unk_token="[UNK]"))
-    backend.pre_tokenizer = WhitespaceSplit()
-    backend.post_processor = TemplateProcessing(
-        single="[CLS] $A [SEP]", special_tokens=[("[CLS]", 2), ("[SEP]", 3)]
-    )
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]"
-    )
     # 6 words per window, the last 2 being repeated in the next one.
     monkeypatch.setattr(detector_module, "WINDOW_TOKENS", 8)
     monkeypatch.setattr(detector_module, "OVERLAP_TOKENS", 2)
     monkeypatch.setattr(detector_module, "BATCH_TOKENS", 16)
-    for name, value in (
-        ("AutoTokenizer", tokenizer),
-        ("AutoModelForTokenClassification", StubModel()),
-    ):
-        loader = SimpleNamespace(from_pretrained=lambda *_, value=value, **__: value)
-        monkeypatch.setattr(detector_module, name, loader)
-    return Detector("stub")
+    return Detector(StubModel())
 
 
 def test_labels(detector):
@@ -85,14 +71,14 @@ def test_labels(detector):
 
 def test_configured_labels(detector):
     text = "jean paris a@acme.com"
-    city = Detector("stub", labels=["CITY"])
+    city = Detector(StubModel(), ["CITY"])
     assert city.labels == ["CITY"]
     assert city.find(text) == [Span(5, 10, "CITY")]
     assert not city.contains_pii("jean a@acme.com")
     with pytest.raises(
         ValueError, match=r"Unknown labels: NOPE\. .*: CITY, CREDITCARDNUMBER, EMAIL, GIVENNAME"
     ):
-        Detector("stub", labels=["CITY", "NOPE"])
+        Detector(StubModel(), ["CITY", "NOPE"])
 
 
 def test_label_names():
@@ -102,22 +88,16 @@ def test_label_names():
     assert label_name("O") == "O"
 
 
-def test_labels_with_the_same_name(detector, monkeypatch):
+def test_labels_with_the_same_name():
     """The probabilities of B- and I- are added before being compared to those of O."""
-    id2label = {0: "O", 1: "B-PERSON_NAME", 2: "I-PERSON_NAME", 3: "B-HEALTH_DATA"}
-    probabilities = torch.tensor([0.4, 0.35, 0.25, 0.0])
-
-    def model(input_ids, attention_mask):
-        return SimpleNamespace(logits=probabilities.log().expand(*input_ids.shape, 4))
-
-    model.config = SimpleNamespace(id2label=id2label)
-    model.to = lambda device: SimpleNamespace(eval=lambda: model)
-    loader = SimpleNamespace(from_pretrained=lambda *_, **__: model)
-    monkeypatch.setattr(detector_module, "AutoModelForTokenClassification", loader)
-    named = Detector("stub")
+    model = StubModel()
+    model.labels = ["O", "B-PERSON_NAME", "I-PERSON_NAME", "B-HEALTH_DATA"]
+    probabilities = np.array([0.4, 0.35, 0.25, 1e-9])
+    model.logits = lambda input_ids, _: np.tile(np.log(probabilities), (*input_ids.shape, 1))
+    named = Detector(model)
     assert named.labels == ["CREDITCARDNUMBER", "EMAIL", "NAME"]
     assert named.find("jean") == [Span(0, 4, "NAME")]
-    assert Detector("stub", labels=["HEALTHDATA"]).find("jean") == []
+    assert Detector(model, ["HEALTHDATA"]).find("jean") == []
 
 
 def test_find_all(detector):

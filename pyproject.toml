@@ -1,13 +1,15 @@
 [project]
 name = "piiserver"
-version = "0.5.0"
+version = "0.6.0"
 description = "PII detection and masking service based on a token classification model"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.168",
-    "transformers>=5.27",
+    "huggingface-hub>=1",
+    "numpy>=2",
+    "tokenizers>=0.22",
     "uvicorn>=0.58",
 ]
 
@@ -17,28 +19,19 @@ dev = [
     "pytest>=9",
     "ruff>=0.14",
 ]
-# One of them is needed. `gpu` is the default one: it also works without a GPU, but its
-# NVIDIA libraries take 4 GB on Linux.
-cpu = ["torch>=2.16"]
-gpu = ["torch>=2.16"]
+# One of them is needed. `cpu` runs the compressed version of the default model. `gpu` is used if
+# both are installed: it runs any model, without a GPU too, but takes several GB on Linux.
+cpu = ["onnxruntime>=1.23"]
+gpu = ["torch>=2.16", "transformers>=5.27"]
 
 [tool.uv]
 package = false
-default-groups = ["dev", "gpu"]
-conflicts = [[{ group = "cpu" }, { group = "gpu" }]]
-
-[tool.uv.sources]
-torch = { index = "pytorch-cpu", group = "cpu" }
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
+default-groups = ["dev", "cpu"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-markers = ["model: needs the real model, downloaded from Hugging Face (1.2 GB)"]
+markers = ["model: needs the real model, downloaded from Hugging Face (0.3 GB)"]
 
 [tool.ruff]
 line-length = 100

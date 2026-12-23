@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +15,7 @@ from detector import Span, mask, merge
 class FakeDetector:
     """Classifies the words starting with `pii` as names, and `city` as cities."""
 
-    device = "fake"
+    model = SimpleNamespace(device="fake")
     labels = ("CITY", "GIVENNAME")
 
     def find(self, text, labels=None):
