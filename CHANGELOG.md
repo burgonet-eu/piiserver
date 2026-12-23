@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0] - Unreleased
+
+⚠️ Upgrade notes
+- New default model, which finds much more PII: more texts are refused by `/check-pii`. To keep the previous one: `PII_MODEL=iiiorg/piiranha-v1-detect-personal-information`, with `PII_MODEL_REVISION=255acde67a2f34cf452eb42e365b24d2957352fc`
+- Some types are grouped: `GIVENNAME` and `SURNAME` are now `NAME`, `STREET`, `BUILDINGNUM` and `ZIPCODE` are `ADDRESS`, `SOCIALNUM`, `TAXNUM` and `DRIVERLICENSENUM` are `IDCARDNUM`. The requests can still use the former names, but **Burgonet Gateway doesn't start if the `types` of its configuration contain them**: replace them
+- With `aggregate_redaction=false`, the types have no `I-` prefix any more: `[EMAIL]` instead of `[I-EMAIL]`
+
+✨ New Features
+- Default model [bardsai/eu-pii-anonimization-multilang-v3](https://huggingface.co/bardsai/eu-pii-anonimization-multilang-v3), for the 24 official languages of the European Union, under the Apache 2.0 licence, which allows commercial use. In a small test, it masks 35 of 40 full names instead of 7
+- `PII_LABELS`: types of PII to detect, including new ones such as `HEALTHDATA` or `IPADDRESS`
+- Payment card numbers are also recognised by their format and check digit, on every endpoint
+
 ## [0.4.0] - 2026-12-22
 
 ⚠️ Upgrade notes

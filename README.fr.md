@@ -1,8 +1,8 @@
-# Serveur Piiranha - Service de détection et masquage de PII
+# Piiserver - Service de détection et masquage de PII
 
 ![Logo PII-Ranha](logo.png)
 
-Un service basé sur FastAPI pour détecter et masquer les informations personnelles (PII) dans du texte en utilisant le modèle PII-Ranha.
+Un service basé sur FastAPI pour détecter et masquer les informations personnelles (PII) dans du texte, dans les 24 langues officielles de l'Union européenne.
 
 ## Fonctionnalités
 
@@ -28,9 +28,9 @@ Pour les construire : `docker build .`, ou `docker build --build-arg TORCH=gpu .
 
 ## Limites
 
-La détection est statistique et **laisse passer des PII**. Lors d'un petit essai avec des phrases courtes en anglais et en français, le modèle par défaut n'a masqué que 7 noms complets sur 40. Ne comptez pas sur elle seule pour empêcher la sortie de données personnelles.
+La détection est statistique et **laisse passer des PII**. Lors d'un petit essai avec des phrases courtes en anglais et en français, le modèle par défaut a masqué 35 noms complets sur 40. Les dates de naissance sont souvent prises pour des dates ordinaires, qui ne sont pas détectées par défaut. Ne comptez pas sur elle seule pour empêcher la sortie de données personnelles.
 
-Les adresses e-mail sont aussi reconnues par leur format, quoi que trouve le modèle. Cela comprend ce qui y ressemble, comme `git@github.com`.
+Les adresses e-mail et les numéros de carte de paiement sont aussi reconnus par leur format, quoi que trouve le modèle. Cela comprend ce qui y ressemble, comme `git@github.com`.
 
 ## Exemples
 
@@ -63,7 +63,7 @@ content-type: application/json
 
 ### Analyser
 `POST /analyze`
-- Corps de la requête : `{"texts": ["premier texte", "second texte"], "labels": ["GIVENNAME", "EMAIL"]}` (`labels` est optionnel, voir [ci-dessous](#filtrer-par-type))
+- Corps de la requête : `{"texts": ["premier texte", "second texte"], "labels": ["NAME", "EMAIL"]}` (`labels` est optionnel, voir [ci-dessous](#filtrer-par-type))
 - Retourne : les PII de chaque texte, dans le même ordre
 
 ```bash
@@ -81,7 +81,29 @@ Un mot n'est jamais coupé : la sélection est étendue à toutes les lettres, c
 
 ### Types de PII
 `GET /labels`
-- Retourne : les types de PII reconnus, `{"labels": ["ACCOUNTNUM", "BUILDINGNUM", "CITY", ...]}`
+- Retourne : les types de PII détectés, `{"labels": ["ACCOUNTNUM", "ADDRESS", "CITY", ...]}`
+
+Par défaut :
+
+| Type | Contenu |
+|---|---|
+| `NAME` | Noms de personnes |
+| `EMAIL` | Adresses e-mail |
+| `TELEPHONENUM` | Numéros de téléphone |
+| `ADDRESS` | Adresses postales |
+| `CITY` | Villes, pays et autres lieux, hors d'une adresse |
+| `DATEOFBIRTH` | Dates de naissance |
+| `IDCARDNUM` | Numéros de pièces d'identité, de sécurité sociale, de permis... |
+| `ACCOUNTNUM` | Comptes bancaires |
+| `CREDITCARDNUMBER` | Cartes de paiement et leurs codes de sécurité |
+| `PASSWORD` | Mots de passe, clés et autres secrets |
+| `USERNAME` | Noms d'utilisateur et comptes clients |
+
+Le modèle connaît aussi ces types, fréquents dans les textes ordinaires ou qui n'identifient pas une personne à eux seuls : `BIOMETRICDATA`, `CRIMINALOFFENCEDATA`, `DATETIME`, `DEVICEIDENTIFIER`, `DOCUMENTREFERENCE`, `ETHNICORIGIN`, `FINANCIALAMOUNT`, `GEOLOCATION`, `HEALTHDATA`, `IDENTIFYINGLINK`, `IPADDRESS`, `ORGANIZATIONIDENTIFIER`, `ORGANIZATIONNAME`, `PERSONATTRIBUTE`, `PERSONROLEORTITLE`, `POLITICALOPINION`, `PROPERNAME`, `RELIGIONORBELIEF`, `SEXUALORIENTATION`, `TRADEUNIONMEMBERSHIP`, `URL`, `VEHICLEIDENTIFIER`. Pour en détecter certains, donnez dans `PII_LABELS` la liste complète des types à détecter :
+
+```bash
+PII_LABELS="NAME,EMAIL,HEALTHDATA" uv run app.py
+```
 
 ### Filtrer par type
 `/analyze`, `/check-pii`, `/check-pii-base64` et `/mask-pii` acceptent une liste optionnelle `labels` dans le corps de la requête, pour ignorer les autres types de PII. Par exemple, pour bloquer les numéros de carte bancaire mais laisser passer les villes :
@@ -90,6 +112,8 @@ Un mot n'est jamais coupé : la sélection est étendue à toutes les lettres, c
 curl -X POST "http://localhost:8000/check-pii" -H "Content-Type: application/json" \
 -d '{"text":"I live in Paris", "labels":["CREDITCARDNUMBER"]}'
 ```
+
+Les noms des versions précédentes sont acceptés ici : `GIVENNAME` et `SURNAME` désignent `NAME`, `STREET`, `BUILDINGNUM` et `ZIPCODE` désignent `ADDRESS`, et `SOCIALNUM`, `TAXNUM` et `DRIVERLICENSENUM` désignent `IDCARDNUM`.
 
 Un type inconnu, ou une liste vide, est refusé avec une erreur 422. De même pour un texte contenant un surrogate isolé, comme `"\ud800"`, sur tous les points d'accès.
 
@@ -122,15 +146,16 @@ uv run app.py
 
 Sous Linux, cette commande installe les bibliothèques NVIDIA. Pour s'en passer : `uv run --no-default-groups --group cpu app.py`.
 
-Le service sera disponible à l'adresse `http://localhost:8000`. Le modèle (1,1 Go) est téléchargé au premier démarrage.
+Le service sera disponible à l'adresse `http://localhost:8000`. Le modèle (1,2 Go) est téléchargé au premier démarrage.
 
 Il se configure par variables d'environnement :
 
 | Variable | Défaut | Description |
 |---|---|---|
 | `HOST`, `PORT` | `0.0.0.0`, `8000` | Adresse d'écoute |
-| `PII_MODEL` | `iiiorg/piiranha-v1-detect-personal-information` | Modèle Hugging Face, ou répertoire local |
+| `PII_MODEL` | `bardsai/eu-pii-anonimization-multilang-v3` | Modèle Hugging Face, ou répertoire local |
 | `PII_MODEL_REVISION` | figée pour le modèle par défaut | Révision du modèle |
+| `PII_LABELS` | [voir plus haut](#types-de-pii) | Types de PII à détecter, séparés par des virgules |
 | `MAX_BODY_SIZE` | `10000000` | Taille maximale d'une requête, en octets. Au-delà, la réponse est une erreur 413 |
 
 La valeur par défaut de `MAX_BODY_SIZE` accepte des documents de plusieurs centaines de pages. Le temps de traitement est proportionnel à la longueur du texte : réduisez la limite si de longues requêtes bloquent trop longtemps les autres.
@@ -157,7 +182,7 @@ uv run pytest
 uv run ruff check && uv run ruff format --check
 ```
 
-Le service utilise le modèle [PII-Ranha](https://huggingface.co/iiiorg/piiranha-v1-detect-personal-information) de Hugging Face. Ce modèle est sous licence CC BY-NC-ND 4.0, qui exclut l'usage commercial.
+Le service utilise le modèle [EU PII Anonimization v3](https://huggingface.co/bardsai/eu-pii-anonimization-multilang-v3) de bards.ai, sur Hugging Face, sous licence Apache 2.0. Le précédent fonctionne toujours, mais sa licence (CC BY-NC-ND 4.0) exclut l'usage commercial : `PII_MODEL=iiiorg/piiranha-v1-detect-personal-information`.
 
 ## Auteur & Support Entreprise
 

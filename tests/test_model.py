@@ -37,7 +37,7 @@ def test_long_text(detector):
 
 def analyze(detector, texts, labels=None):
     return [
-        [(text[span.start : span.end], span.entity) for span in merge(text, spans)]
+        [(text[span.start : span.end], span.label) for span in merge(text, spans)]
         for text, spans in zip(texts, detector.find_all(texts, labels), strict=True)
     ]
 
@@ -46,7 +46,7 @@ def test_analyze(detector):
     """The texts are batched, and the offsets are right after emojis and accents."""
     email = ("jean.dupont@gmail.com", "EMAIL")
     texts = [
-        "👨‍👩‍👧 Été à 日本: my email is jean.dupont@gmail.com.",
+        "👨‍👩‍👧 Été à la plage, 今日は天気がいいです。 My email is jean.dupont@gmail.com.",
         "",
         f"{LOREM * 40}My email is jean.dupont@gmail.com.",
         "Lorem ipsum dolor sit amet",
@@ -57,16 +57,57 @@ def test_analyze(detector):
 
 
 def test_labels(detector):
-    assert len(detector.labels) == 17
-    assert {"CREDITCARDNUMBER", "CITY", "EMAIL", "GIVENNAME"} <= set(detector.labels)
+    # Burgonet Gateway needs EMAIL, and its configurations use the others.
+    assert detector.labels == [
+        "ACCOUNTNUM",
+        "ADDRESS",
+        "CITY",
+        "CREDITCARDNUMBER",
+        "DATEOFBIRTH",
+        "EMAIL",
+        "IDCARDNUM",
+        "NAME",
+        "PASSWORD",
+        "TELEPHONENUM",
+        "USERNAME",
+    ]
 
 
-def test_words_and_lines(detector):
-    text = (
-        "My name is Jean Dupont, I live at 12 rue de la Paix, 75002 Paris. My password is hunter2!x"
-    )
-    # The model only finds the `P` of `Paix`.
-    assert mask(text, detector.find(text, ["STREET"])) == text.replace("Paix", "[redacted]")
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "My name is Jean Dupont, I live at 12 rue de la Paix, 75002 Paris. "
+            "My password is hunter2!x",
+            "My name is [NAME], I live at [ADDRESS]. My password is [PASSWORD]",
+        ),
+        (
+            "IBAN FR76 3000 6000 0112 3456 7890 189, tél. 06 12 34 56 78",
+            "IBAN [ACCOUNTNUM], tél. [TELEPHONENUM]",
+        ),
+        ("John Smith and Marie Dupont called.", "[NAME] and [NAME] called."),
+        # The model only finds a part of it.
+        ("Carte 4111 1111 1111 1111 exp 04/27", "Carte [CREDITCARDNUMBER] exp 04/27"),
+    ],
+)
+def test_types(detector, text, expected):
+    assert mask(text, detector.find(text), aggregate=False) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "def f(x):\n    return x * 2  # TODO",
+        "SELECT id, name FROM users WHERE id = 10;",
+        "The meeting with Acme Corp is on Monday at 10am, budget 25 000 €",
+        "Version 5.27.1, commit 31dec30, port 8080, error 404",
+    ],
+)
+def test_no_false_alarm(detector, text):
+    assert detector.find(text) == []
+
+
+def test_lines(detector):
     texts = ["a.martin@gmail.com\nb.durand@gmail.com"]
     assert analyze(detector, texts) == [
         [("a.martin@gmail.com", "EMAIL"), ("b.durand@gmail.com", "EMAIL")]

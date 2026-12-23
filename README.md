@@ -1,11 +1,11 @@
-# Piiranha Server - PII Detection and Masking Service
+# Piiserver - PII Detection and Masking Service
 
 ![PII-Ranha Logo](logo.png)
 
 [Version française](README.fr.md)
 
 
-A FastAPI-based service for detecting and masking Personally Identifiable Information (PII) in text using the PII-Ranha model.
+A FastAPI-based service for detecting and masking Personally Identifiable Information (PII) in text, in the 24 official languages of the European Union.
 
 ## Features
 
@@ -31,9 +31,9 @@ To build them: `docker build .`, or `docker build --build-arg TORCH=gpu .`
 
 ## Limits
 
-The detection is statistical, and **misses some PII**. In a small test with short sentences in English and French, the default model only masked 7 of 40 full names. Don't rely on it alone to keep personal data from leaving.
+The detection is statistical, and **misses some PII**. In a small test with short sentences in English and French, the default model masked 35 of 40 full names. Dates of birth are often taken for ordinary dates, which are not detected by default. Don't rely on it alone to keep personal data from leaving.
 
-Email addresses are also recognised by their format, whatever the model finds. This includes what looks like one, such as `git@github.com`.
+Email addresses and payment card numbers are also recognised by their format, whatever the model finds. This includes what looks like one, such as `git@github.com`.
 
 ## Examples
 
@@ -68,7 +68,7 @@ content-type: application/json
 
 ### Analyze
 `POST /analyze`
-- Request body: `{"texts": ["first text", "second text"], "labels": ["GIVENNAME", "EMAIL"]}` (`labels` is optional, see [below](#filter-by-type))
+- Request body: `{"texts": ["first text", "second text"], "labels": ["NAME", "EMAIL"]}` (`labels` is optional, see [below](#filter-by-type))
 - Returns: the PII of each text, in the same order
 
 ```bash
@@ -86,7 +86,29 @@ A span never cuts a word: it is extended to all the adjacent letters, digits and
 
 ### Labels
 `GET /labels`
-- Returns: the supported types of PII, `{"labels": ["ACCOUNTNUM", "BUILDINGNUM", "CITY", ...]}`
+- Returns: the types of PII that are detected, `{"labels": ["ACCOUNTNUM", "ADDRESS", "CITY", ...]}`
+
+By default:
+
+| Type | Content |
+|---|---|
+| `NAME` | Names of people |
+| `EMAIL` | Email addresses |
+| `TELEPHONENUM` | Phone numbers |
+| `ADDRESS` | Postal addresses |
+| `CITY` | Cities, countries and other places, outside of an address |
+| `DATEOFBIRTH` | Dates of birth |
+| `IDCARDNUM` | Numbers of identity documents, social security, driving licences... |
+| `ACCOUNTNUM` | Bank accounts |
+| `CREDITCARDNUMBER` | Payment cards and their security codes |
+| `PASSWORD` | Passwords, keys and other secrets |
+| `USERNAME` | User names and customer accounts |
+
+The model also knows these types, which are common in ordinary texts or don't identify a person by themselves: `BIOMETRICDATA`, `CRIMINALOFFENCEDATA`, `DATETIME`, `DEVICEIDENTIFIER`, `DOCUMENTREFERENCE`, `ETHNICORIGIN`, `FINANCIALAMOUNT`, `GEOLOCATION`, `HEALTHDATA`, `IDENTIFYINGLINK`, `IPADDRESS`, `ORGANIZATIONIDENTIFIER`, `ORGANIZATIONNAME`, `PERSONATTRIBUTE`, `PERSONROLEORTITLE`, `POLITICALOPINION`, `PROPERNAME`, `RELIGIONORBELIEF`, `SEXUALORIENTATION`, `TRADEUNIONMEMBERSHIP`, `URL`, `VEHICLEIDENTIFIER`. To detect some of them, set `PII_LABELS` to the whole list of types to detect:
+
+```bash
+PII_LABELS="NAME,EMAIL,HEALTHDATA" uv run app.py
+```
 
 ### Filter by type
 `/analyze`, `/check-pii`, `/check-pii-base64` and `/mask-pii` accept an optional `labels` list in the request body, to ignore the other types of PII. For example, to block credit card numbers but let cities through:
@@ -95,6 +117,8 @@ A span never cuts a word: it is extended to all the adjacent letters, digits and
 curl -X POST "http://localhost:8000/check-pii" -H "Content-Type: application/json" \
 -d '{"text":"I live in Paris", "labels":["CREDITCARDNUMBER"]}'
 ```
+
+The names of the previous versions are accepted here: `GIVENNAME` and `SURNAME` mean `NAME`, `STREET`, `BUILDINGNUM` and `ZIPCODE` mean `ADDRESS`, and `SOCIALNUM`, `TAXNUM` and `DRIVERLICENSENUM` mean `IDCARDNUM`.
 
 An unknown label, or an empty list, is refused with a 422. So is a text with an unpaired surrogate, such as `"\ud800"`, on all endpoints.
 
@@ -127,15 +151,16 @@ uv run app.py
 
 On Linux, this installs the NVIDIA libraries. To do without them: `uv run --no-default-groups --group cpu app.py`.
 
-The service will be available at `http://localhost:8000`. The model (1.1 GB) is downloaded on first start.
+The service will be available at `http://localhost:8000`. The model (1.2 GB) is downloaded on first start.
 
 It is configured with environment variables:
 
 | Variable | Default | Description |
 |---|---|---|
 | `HOST`, `PORT` | `0.0.0.0`, `8000` | Listening address |
-| `PII_MODEL` | `iiiorg/piiranha-v1-detect-personal-information` | Hugging Face model, or local directory |
+| `PII_MODEL` | `bardsai/eu-pii-anonimization-multilang-v3` | Hugging Face model, or local directory |
 | `PII_MODEL_REVISION` | pinned for the default model | Revision of the model |
+| `PII_LABELS` | [see above](#labels) | Types of PII to detect, separated by commas |
 | `MAX_BODY_SIZE` | `10000000` | Maximum size of a request, in bytes. Larger ones get a 413 |
 
 The default `MAX_BODY_SIZE` accepts documents of several hundred pages. The processing time is proportional to the length of the text: lower the limit if long requests would block the others for too long.
@@ -162,7 +187,7 @@ uv run pytest
 uv run ruff check && uv run ruff format --check
 ```
 
-The service uses the [PII-Ranha](https://huggingface.co/iiiorg/piiranha-v1-detect-personal-information) model from Hugging Face. This model is licensed under CC BY-NC-ND 4.0, which excludes commercial use.
+The service uses the [EU PII Anonimization v3](https://huggingface.co/bardsai/eu-pii-anonimization-multilang-v3) model of bards.ai, from Hugging Face, licensed under Apache 2.0. The previous one still works, but its licence (CC BY-NC-ND 4.0) excludes commercial use: `PII_MODEL=iiiorg/piiranha-v1-detect-personal-information`.
 
 
 ## Author & Enterprise Support

@@ -5,6 +5,7 @@ import binascii
 import json
 import logging
 import os
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -17,7 +18,7 @@ from pydantic_core import PydanticCustomError
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from detector import Detector, mask, merge
+from detector import FORMER_NAMES, Detector, mask, merge
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -26,12 +27,14 @@ class Settings:
     """Read from the environment when the server starts."""
 
     def __init__(self) -> None:
-        self.model = os.getenv("PII_MODEL", "iiiorg/piiranha-v1-detect-personal-information")
+        self.model = os.getenv("PII_MODEL", "bardsai/eu-pii-anonimization-multilang-v3")
         # The default model is pinned, so that an update can't change the results.
         default_revision = None
         if "PII_MODEL" not in os.environ:
-            default_revision = "255acde67a2f34cf452eb42e365b24d2957352fc"
+            default_revision = "091984b5fbce4c161abc4776ed0f4e3206e1b374"
         self.revision = os.getenv("PII_MODEL_REVISION", default_revision)
+        # Types of PII to detect, separated by commas.
+        self.labels = [name for name in re.split(r"[,\s]+", os.getenv("PII_LABELS", "")) if name]
         self.host = os.getenv("HOST", "0.0.0.0")
         self.port = int(os.getenv("PORT", "8000"))
         # In bytes. Hundreds of pages, even with non-ASCII characters escaped in JSON.
@@ -40,7 +43,7 @@ class Settings:
 
 def load_detector() -> Detector:
     settings = Settings()
-    return Detector(settings.model, settings.revision)
+    return Detector(settings.model, settings.revision, settings.labels)
 
 
 @asynccontextmanager
@@ -79,7 +82,7 @@ class BodyLimit:
         await self.app(scope, limited_receive, send)
 
 
-app = FastAPI(title="Piiranha Server", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="Piiserver", version="0.5.0", lifespan=lifespan)
 app.add_middleware(BodyLimit, max_size=Settings().max_body_size)
 
 
@@ -160,16 +163,22 @@ class Health(BaseModel):
     status: str = "OK"
 
 
-def check_labels(body: LabelFilter, detector: Detector) -> None:
-    unknown = sorted(set(body.labels or []) - set(detector.labels))
+def searched_labels(body: LabelFilter, detector: Detector) -> set[str] | None:
+    if body.labels is None:
+        return None
+    labels = {
+        label if label in detector.labels else FORMER_NAMES.get(label, label)
+        for label in body.labels
+    }
+    unknown = sorted(labels - set(detector.labels))
     if unknown:
         detail = f"Unknown labels: {', '.join(unknown)}. Valid labels: {', '.join(detector.labels)}"
         raise HTTPException(status_code=422, detail=detail)
+    return labels
 
 
 def check(text: str, body: TextInput, detector: Detector) -> CheckResult:
-    check_labels(body, detector)
-    if detector.contains_pii(text, body.labels):
+    if detector.contains_pii(text, searched_labels(body, detector)):
         raise HTTPException(status_code=400, detail="PII detected in input")
     return CheckResult()
 
@@ -199,8 +208,7 @@ def mask_pii(
     body: TextInput, detector: DetectorDep, aggregate_redaction: bool = True
 ) -> MaskResult:
     """Replace the PII by `[redacted]`, or by its type without `aggregate_redaction`."""
-    check_labels(body, detector)
-    spans = detector.find(body.text, body.labels)
+    spans = detector.find(body.text, searched_labels(body, detector))
     return MaskResult(
         original_text=body.text,
         masked_text=mask(body.text, spans, aggregate_redaction),
@@ -214,25 +222,23 @@ def analyze(body: AnalyzeInput, detector: DetectorDep) -> AnalyzeResult:
 
     Positions count Unicode code points: neither UTF-8 bytes nor UTF-16 code units.
     """
-    check_labels(body, detector)
+    found = detector.find_all(body.texts, searched_labels(body, detector))
     return AnalyzeResult(
         results=[
             TextAnalysis(
                 spans=[
-                    PiiSpan(start=span.start, end=span.end, label=span.entity)
+                    PiiSpan(start=span.start, end=span.end, label=span.label)
                     for span in merge(text, spans)
                 ]
             )
-            for text, spans in zip(
-                body.texts, detector.find_all(body.texts, body.labels), strict=True
-            )
+            for text, spans in zip(body.texts, found, strict=True)
         ]
     )
 
 
 @app.get("/labels")
 async def list_labels(detector: DetectorDep) -> Labels:
-    """Return the types of PII that can be detected."""
+    """Return the types of PII that are detected."""
     return Labels(labels=detector.labels)
 
 

@@ -19,11 +19,11 @@ class FakeDetector:
 
     def find(self, text, labels=None):
         found = [
-            Span(*m.span(), "I-GIVENNAME" if m[1] else "I-CITY")
+            Span(*m.span(), "GIVENNAME" if m[1] else "CITY")
             # Like the real tokens, with the space before the word.
             for m in re.finditer(r"\s?(?:(pii\w*)|city\w*)", text)
         ]
-        return [span for span in found if labels is None or span.entity in labels]
+        return [span for span in found if labels is None or span.label in labels]
 
     def find_all(self, texts, labels=None):
         return [self.find(text, labels) for text in texts]
@@ -74,7 +74,7 @@ def test_mask(client):
         "aggregate_redaction": True,
     }
     body = client.post("/mask-pii?aggregate_redaction=false", json={"text": text}).json()
-    assert body["masked_text"] == "I am [I-GIVENNAME], hi"
+    assert body["masked_text"] == "I am [GIVENNAME], hi"
 
 
 def test_mask_merges_adjacent_spans():
@@ -147,6 +147,16 @@ def test_check_labels(client, path, encode):
     assert client.post(path, json=body | {"labels": ["CITY"]}).status_code == 400
 
 
+def test_former_labels(client):
+    """The names of the previous model are accepted, if their new one is detected."""
+    detector = app_module.app.state.detector
+    body = {"text": "city", "labels": ["CITY", "SURNAME"]}
+    assert client.post("/check-pii", json=body).status_code == 422
+    detector.labels = ("CITY", "NAME")
+    assert client.post("/check-pii", json=body).status_code == 400
+    assert client.post("/check-pii", json=body | {"labels": ["SURNAME"]}).status_code == 200
+
+
 def test_mask_labels(client):
     body = {"text": "pii1 city pii2", "labels": ["CITY"]}
     assert client.post("/mask-pii", json=body).json()["masked_text"] == "pii1 [redacted] pii2"
@@ -204,9 +214,9 @@ def test_validation_error_format(client):
 
 def test_line_breaks():
     text = "a@x.fr\n b@x.fr  c@x.fr"
-    spans = [Span(0, 6, "I-EMAIL"), Span(7, 14, "I-EMAIL"), Span(15, 22, "I-EMAIL")]
-    assert merge(text, spans) == [Span(0, 6, "I-EMAIL"), Span(8, 22, "I-EMAIL")]
-    assert mask(text, spans, aggregate=False) == "[I-EMAIL]\n [I-EMAIL]"
+    spans = [Span(0, 6, "EMAIL"), Span(7, 14, "EMAIL"), Span(15, 22, "EMAIL")]
+    assert merge(text, spans) == [Span(0, 6, "EMAIL"), Span(8, 22, "EMAIL")]
+    assert mask(text, spans, aggregate=False) == "[EMAIL]\n [EMAIL]"
     assert mask(text, spans) == "[redacted]"
 
 

@@ -12,7 +12,17 @@ from tokenizers.processors import TemplateProcessing
 from transformers import PreTrainedTokenizerFast
 
 import detector as detector_module
-from detector import Detector, Span, _complete_emails, find_emails, mask, merge
+from detector import (
+    Detector,
+    Span,
+    _complete,
+    find_cards,
+    find_emails,
+    find_formats,
+    label_name,
+    mask,
+    merge,
+)
 
 VOCAB = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "jean", "paris", "edge"]
 ID2LABEL = {0: "O", 1: "I-GIVENNAME", 2: "I-CITY"}
@@ -70,17 +80,54 @@ def detector(monkeypatch):
 
 
 def test_labels(detector):
-    assert detector.labels == ["CITY", "EMAIL", "GIVENNAME"]
+    assert detector.labels == ["CITY", "CREDITCARDNUMBER", "EMAIL", "GIVENNAME"]
+
+
+def test_configured_labels(detector):
+    text = "jean paris a@acme.com"
+    city = Detector("stub", labels=["CITY"])
+    assert city.labels == ["CITY"]
+    assert city.find(text) == [Span(5, 10, "CITY")]
+    assert not city.contains_pii("jean a@acme.com")
+    with pytest.raises(
+        ValueError, match=r"Unknown labels: NOPE\. .*: CITY, CREDITCARDNUMBER, EMAIL, GIVENNAME"
+    ):
+        Detector("stub", labels=["CITY", "NOPE"])
+
+
+def test_label_names():
+    assert label_name("B-PERSON_NAME") == label_name("I-PERSON_NAME") == "NAME"
+    assert label_name("I-EMAIL_ADDRESS") == label_name("I-EMAIL") == "EMAIL"
+    assert label_name("B-HEALTH_DATA") == "HEALTHDATA"
+    assert label_name("O") == "O"
+
+
+def test_labels_with_the_same_name(detector, monkeypatch):
+    """The probabilities of B- and I- are added before being compared to those of O."""
+    id2label = {0: "O", 1: "B-PERSON_NAME", 2: "I-PERSON_NAME", 3: "B-HEALTH_DATA"}
+    probabilities = torch.tensor([0.4, 0.35, 0.25, 0.0])
+
+    def model(input_ids, attention_mask):
+        return SimpleNamespace(logits=probabilities.log().expand(*input_ids.shape, 4))
+
+    model.config = SimpleNamespace(id2label=id2label)
+    model.to = lambda device: SimpleNamespace(eval=lambda: model)
+    loader = SimpleNamespace(from_pretrained=lambda *_, **__: model)
+    monkeypatch.setattr(detector_module, "AutoModelForTokenClassification", loader)
+    named = Detector("stub")
+    assert named.labels == ["CREDITCARDNUMBER", "EMAIL", "NAME"]
+    assert named.find("jean") == [Span(0, 4, "NAME")]
+    assert Detector("stub", labels=["HEALTHDATA"]).find("jean") == []
 
 
 def test_find_all(detector):
     long_text = "👋 é " * 10 + "jean"
     texts = ["paris", "", long_text, "x jean", "  "]
     assert detector.find_all(texts) == [
-        [Span(0, 5, "I-CITY")],
+        [Span(0, 5, "CITY")],
         [],
-        [Span(40, 44, "I-GIVENNAME")],
-        [Span(2, 6, "I-GIVENNAME")],
+        [Span(40, 44, "GIVENNAME")],
+        [Span(2, 6, "GIVENNAME")],
         [],
     ]
     # Windows of 8, 8, 8, 8 and 7 tokens, then 4 and 3: the empty texts are skipped.
@@ -97,11 +144,11 @@ def test_windows_disagree(detector):
     """A token of an overlap has one label, but is found whichever is requested."""
     text = "x x x x edge x x"
     token = (8, 12)
-    assert detector.find(text) == [Span(*token, "I-GIVENNAME"), Span(*token, "I-CITY")]
-    assert merge(text, detector.find(text)) == [Span(*token, "I-CITY")]
+    assert detector.find(text) == [Span(*token, "GIVENNAME"), Span(*token, "CITY")]
+    assert merge(text, detector.find(text)) == [Span(*token, "CITY")]
     for label in "CITY", "GIVENNAME":
         assert detector.contains_pii(text, [label])
-        assert merge(text, detector.find(text, [label])) == [Span(*token, f"I-{label}")]
+        assert merge(text, detector.find(text, [label])) == [Span(*token, label)]
 
 
 def test_contains_pii(detector):
@@ -125,19 +172,48 @@ def test_find_emails(text, emails):
     assert [text[start:end] for start, end, _ in find_emails(text)] == emails
 
 
-@pytest.mark.parametrize("text", ["a" * 10**6, "a@" * 10**6, "a@" + "a." * 10**6, "@" * 10**6])
-def test_find_emails_is_linear(text):
+@pytest.mark.parametrize(
+    ("text", "cards"),
+    [
+        ("Card 4111 1111 1111 1111 exp 04/27", ["4111 1111 1111 1111"]),
+        ("4111-1111-1111-1111, 5555555555554444.", ["4111-1111-1111-1111", "5555555555554444"]),
+        ("3782 822463 10005 123", ["3782 822463 10005"]),
+        # Wrong check digit, timestamp, longer number, part of a word
+        ("4111 1111 1111 1112", []),
+        ("1700000000000 41111111111111111111 x4111111111111111", []),
+    ],
+)
+def test_find_cards(text, cards):
+    assert [text[start:end] for start, end, _ in find_cards(text)] == cards
+
+
+def test_card_in_an_email():
+    text = "4111111111111111@x.fr 4111111111111111"
+    labels = ["EMAIL", "CREDITCARDNUMBER"]
+    assert find_formats(text, labels) == [Span(0, 21, "EMAIL"), Span(22, 38, "CREDITCARDNUMBER")]
+    assert find_formats(text, ["CITY"]) == []
+
+
+def test_cards_missed_by_the_model(detector):
+    assert detector.contains_pii("x 4111 1111 1111 1111")
+    assert not detector.contains_pii("x 4111 1111 1111 1111", ["CITY"])
+
+
+@pytest.mark.parametrize(
+    "text", ["a" * 10**6, "a@" * 10**6, "a@" + "a." * 10**6, "@" * 10**6, "4" * 10**6, "4 " * 10**6]
+)
+def test_formats_are_linear(text):
     start = time.perf_counter()
-    assert list(find_emails(text)) == []
+    assert find_formats(text, ["EMAIL", "CREDITCARDNUMBER"]) == []
     assert time.perf_counter() - start < 10
 
 
 def test_emails_missed_by_the_model(detector):
     text = "x jean@acme.com paris"
-    email = Span(2, 15, "I-EMAIL")
-    assert detector.find(text) == [email, Span(16, 21, "I-CITY")]
+    email = Span(2, 15, "EMAIL")
+    assert detector.find(text) == [email, Span(16, 21, "CITY")]
     assert detector.find(text, ["EMAIL"]) == [email]
-    assert detector.find(text, ["CITY"]) == [Span(16, 21, "I-CITY")]
+    assert detector.find(text, ["CITY"]) == [Span(16, 21, "CITY")]
     assert detector.contains_pii("x jean@acme.com")
     assert detector.contains_pii("x jean@acme.com", ["EMAIL"])
     assert not detector.contains_pii("x jean@acme.com", ["CITY"])
@@ -145,15 +221,15 @@ def test_emails_missed_by_the_model(detector):
 
 def test_emails_replace_their_pieces():
     text = "Hi jean@acme.com 7, a@x.fr,b@x.fr"
-    emails = [Span(3, 16, "I-EMAIL"), Span(20, 26, "I-EMAIL"), Span(27, 33, "I-EMAIL")]
+    emails = [Span(3, 16, "EMAIL"), Span(20, 26, "EMAIL"), Span(27, 33, "EMAIL")]
     # With the space before, like the real tokens
-    pieces = [Span(2, 7, "I-GIVENNAME"), Span(8, 16, "I-CITY"), Span(12, 18, "I-ZIPCODE")]
-    found = _complete_emails(text, pieces)
-    assert found == [emails[0], Span(16, 18, "I-ZIPCODE"), *emails[1:]]
-    assert mask(text, found, aggregate=False) == ("Hi [I-EMAIL] [I-ZIPCODE], [I-EMAIL],[I-EMAIL]")
+    pieces = [Span(2, 7, "GIVENNAME"), Span(8, 16, "CITY"), Span(12, 18, "ZIPCODE")]
+    found = _complete(pieces, text, emails)
+    assert found == [emails[0], Span(16, 18, "ZIPCODE"), *emails[1:]]
+    assert mask(text, found, aggregate=False) == ("Hi [EMAIL] [ZIPCODE], [EMAIL],[EMAIL]")
     # A token over two addresses
-    assert _complete_emails(text, [Span(22, 30, "I-CITY")]) == [
+    assert _complete([Span(22, 30, "CITY")], text, emails) == [
         *emails[:2],
-        Span(26, 27, "I-CITY"),
+        Span(26, 27, "CITY"),
         emails[2],
     ]

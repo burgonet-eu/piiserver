@@ -18,10 +18,70 @@ OVERLAP_TOKENS = 32
 # Size of a batch, padding included: 8 full windows, or more shorter ones.
 BATCH_TOKENS = 8 * WINDOW_TOKENS
 
-# The model misses many email addresses, such as those of companies.
-EMAIL = "I-EMAIL"
+# Also recognised by their format: the model may miss them, or only find a part of them.
+EMAIL = "EMAIL"
+CARD = "CREDITCARDNUMBER"
 # What follows the @, up to the last part that can end a domain name.
 EMAIL_DOMAIN = re.compile(r"[^\W_](?:[^\W_]|[.-])*\.[^\W\d_]{2,}")
+# 14 to 16 digits, that may be separated.
+CARD_NUMBER = re.compile(r"(?<!\w)[2-6][0-9]{3}(?:[ -]?[0-9]){10,12}(?!\w)")
+
+# Names given to the labels of the default model: those of the previous one when they exist, since
+# Burgonet Gateway and its configurations use them. The others only lose their underscores.
+NAMES = {
+    "PERSON_NAME": "NAME",
+    "EMAIL_ADDRESS": EMAIL,
+    "PHONE_NUMBER": "TELEPHONENUM",
+    "POSTAL_ADDRESS": "ADDRESS",
+    "LOCATION": "CITY",
+    "DATE_OF_BIRTH": "DATEOFBIRTH",
+    "PERSON_IDENTIFIER": "IDCARDNUM",
+    "DOCUMENT_IDENTIFIER": "IDCARDNUM",
+    "BANK_ACCOUNT_IDENTIFIER": "ACCOUNTNUM",
+    "PAYMENT_CARD": CARD,
+    "PAYMENT_CARD_SECURITY": CARD,
+    "AUTH_SECRET": "PASSWORD",
+    "ACCOUNT_IDENTIFIER": "USERNAME",
+    "CONTACT_HANDLE": "USERNAME",
+    "PERSON_ALIAS": "USERNAME",
+}
+# Labels of the previous default model that are now part of another one.
+FORMER_NAMES = {
+    "GIVENNAME": "NAME",
+    "SURNAME": "NAME",
+    "BUILDINGNUM": "ADDRESS",
+    "STREET": "ADDRESS",
+    "ZIPCODE": "ADDRESS",
+    "DRIVERLICENSENUM": "IDCARDNUM",
+    "SOCIALNUM": "IDCARDNUM",
+    "TAXNUM": "IDCARDNUM",
+}
+# Only detected if the configuration asks for them: ordinary texts are full of them, or they don't
+# identify a person by themselves.
+OPTIONAL = {
+    "BIOMETRICDATA",
+    "CRIMINALOFFENCEDATA",
+    "DATETIME",
+    "DEVICEIDENTIFIER",
+    "DOCUMENTREFERENCE",
+    "ETHNICORIGIN",
+    "FINANCIALAMOUNT",
+    "GEOLOCATION",
+    "HEALTHDATA",
+    "IDENTIFYINGLINK",
+    "IPADDRESS",
+    "ORGANIZATIONIDENTIFIER",
+    "ORGANIZATIONNAME",
+    "PERSONATTRIBUTE",
+    "PERSONROLEORTITLE",
+    "POLITICALOPINION",
+    "PROPERNAME",
+    "RELIGIONORBELIEF",
+    "SEXUALORIENTATION",
+    "TRADEUNIONMEMBERSHIP",
+    "URL",
+    "VEHICLEIDENTIFIER",
+}
 
 LINE_BREAK = re.compile(r"[\n\v\f\r\x85\u2028\u2029]")
 # Unicode names of the characters that don't make words delimited by spaces: spans are not
@@ -50,25 +110,36 @@ class Span(NamedTuple):
     end: int
     label: str
 
-    @property
-    def entity(self) -> str:
-        """Label without the prefix of the model."""
-        return self.label.removeprefix("I-")
-
 
 class Detector:
-    def __init__(self, model_name: str, revision: str | None = None) -> None:
+    def __init__(
+        self, model_name: str, revision: str | None = None, labels: Collection[str] | None = None
+    ) -> None:
+        """Detect the given labels, or all but the optional ones."""
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.tokenizer = AutoTokenizer.from_pretrained(model_name, revision=revision)
         model = AutoModelForTokenClassification.from_pretrained(model_name, revision=revision)
         self.model = model.to(self.device).eval()
-        labels = {label for label in model.config.id2label.values() if label != "O"} | {EMAIL}
-        self.labels = sorted({Span(0, 0, label).entity for label in labels})
+        names = {i: label_name(label) for i, label in model.config.id2label.items()}
+        known = sorted({EMAIL, CARD, *names.values()} - {"O"})
+        unknown = sorted(set(labels or []) - set(known))
+        if unknown:
+            raise ValueError(
+                f"Unknown labels: {', '.join(unknown)}. Labels of the model: {', '.join(known)}"
+            )
+        # Those that are searched
+        self.labels = sorted(set(labels) if labels else set(known) - OPTIONAL)
+        # Several labels of the model may have the same name, such as B-X and I-X.
+        self._names = ["O", *(name for name in known if name in names.values())]
+        self._name_ids = torch.tensor(
+            [self._names.index(names[i]) for i in range(len(names))], device=self.device
+        )
         # Concurrent inferences would compete for the same cores.
         self._lock = Lock()
 
     def contains_pii(self, text: str, labels: Collection[str] | None = None) -> bool:
-        if _wants_emails(labels) and any(True for _ in find_emails(text)):
+        labels = self.labels if labels is None else labels
+        if find_formats(text, labels):
             return True
         return any(True for _ in self._classify([text], labels))
 
@@ -78,18 +149,18 @@ class Detector:
     def find_all(
         self, texts: Sequence[str], labels: Collection[str] | None = None
     ) -> list[list[Span]]:
-        """Return the PII tokens and email addresses of each text, to be merged with `merge`."""
+        """Return the PII of each text, in pieces to be merged with `merge`."""
+        labels = self.labels if labels is None else labels
         found: list[list[Span]] = [[] for _ in texts]
         for index, span in self._classify(texts, labels):
             found[index].append(span)
-        if _wants_emails(labels):
-            found = [
-                _complete_emails(text, spans) for text, spans in zip(texts, found, strict=True)
-            ]
-        return found
+        return [
+            _complete(spans, text, find_formats(text, labels))
+            for text, spans in zip(texts, found, strict=True)
+        ]
 
     def _classify(
-        self, texts: Sequence[str], labels: Collection[str] | None
+        self, texts: Sequence[str], labels: Collection[str]
     ) -> Iterator[tuple[int, Span]]:
         """Yield the tokens classified as PII, with the index of their text.
 
@@ -126,21 +197,17 @@ class Detector:
         while first < len(windows):
             batch = windows[first : first + BATCH_TOKENS // len(windows[first][1])]
             first += len(batch)
-            for (index, _, offsets), label_ids in zip(
+            for (index, _, offsets), name_ids in zip(
                 batch, self._predict([ids for _, ids, _ in batch]), strict=True
             ):
                 # Shorter than the padded predictions.
-                for label_id, (start, end) in zip(label_ids, offsets, strict=False):
-                    span = Span(start, end, self.model.config.id2label[label_id])
-                    if (
-                        start < end
-                        and span.label != "O"
-                        and (labels is None or span.entity in labels)
-                    ):
-                        yield index, span
+                for name_id, (start, end) in zip(name_ids, offsets, strict=False):
+                    name = self._names[name_id]
+                    if start < end and name != "O" and name in labels:
+                        yield index, Span(start, end, name)
 
     def _predict(self, windows: list[list[int]]) -> list[list[int]]:
-        """Return the label id of each token, including the padding."""
+        """Return the index in `_names` of each token, including the padding."""
         input_ids = pad_sequence(
             [torch.tensor(ids) for ids in windows],
             batch_first=True,
@@ -153,7 +220,17 @@ class Detector:
             logits = self.model(
                 input_ids=input_ids.to(self.device), attention_mask=attention_mask.to(self.device)
             ).logits
-        return logits.argmax(-1).tolist()
+            probabilities = logits.float().softmax(-1)
+            # The model may hesitate between the beginning and the inside of the same PII.
+            by_name = probabilities.new_zeros(*input_ids.shape, len(self._names))
+            by_name.index_add_(-1, self._name_ids, probabilities)
+        return by_name.argmax(-1).tolist()
+
+
+def label_name(label: str) -> str:
+    """Name of a label of the model, without its prefix."""
+    name = re.sub("^[BI]-", "", label)
+    return NAMES.get(name, name.replace("_", ""))
 
 
 def find_emails(text: str) -> Iterator[Span]:
@@ -173,30 +250,45 @@ def find_emails(text: str) -> Iterator[Span]:
         at = text.find("@", at + 1)
 
 
-def _wants_emails(labels: Collection[str] | None) -> bool:
-    return labels is None or Span(0, 0, EMAIL).entity in labels
+def find_cards(text: str) -> Iterator[Span]:
+    """Find the payment card numbers from their format and their check digit."""
+    for match in CARD_NUMBER.finditer(text):
+        digits = [int(char) for char in match[0] if char.isdigit()][::-1]
+        if sum(digits[::2] + [sum(divmod(2 * digit, 10)) for digit in digits[1::2]]) % 10 == 0:
+            yield Span(*match.span(), CARD)
 
 
-def _complete_emails(text: str, spans: list[Span]) -> list[Span]:
-    """Add the email addresses, and remove them from the tokens found by the model.
-
-    Only a part of an address may have been found, with another label.
-    """
-    emails = list(find_emails(text))
-    if not emails:
-        return spans
+def find_formats(text: str, labels: Collection[str]) -> list[Span]:
+    """Find the PII recognised without the model, sorted and without overlaps."""
+    emails = list(find_emails(text)) if EMAIL in labels else []
+    cards = find_cards(text) if CARD in labels else ()
     ends = [email.end for email in emails]
+    found = emails.copy()
+    for card in cards:
+        following = bisect_right(ends, card.start)
+        if following == len(ends) or card.end <= emails[following].start:
+            found.append(card)
+    return sorted(found)
+
+
+def _complete(spans: list[Span], text: str, formats: list[Span]) -> list[Span]:
+    """Add the PII recognised by their format, and remove them from the tokens of the model.
+
+    Only a part of them may have been found, with another label.
+    """
+    if not formats:
+        return spans
+    ends = [found.end for found in formats]
     kept = []
     for start, end, label in spans:
-        # The addresses are sorted and don't overlap.
-        for email in emails[bisect_right(ends, start) :]:
-            if email.start >= end:
+        for found in formats[bisect_right(ends, start) :]:
+            if found.start >= end:
                 break
-            kept.append(Span(start, email.start, label))
-            start = email.end
+            kept.append(Span(start, found.start, label))
+            start = found.end
         kept.append(Span(start, end, label))
     # Tokens include the space before the word.
-    return sorted([span for span in kept if text[span.start : span.end].strip()] + emails)
+    return sorted([span for span in kept if text[span.start : span.end].strip()] + formats)
 
 
 def merge(text: str, spans: Iterable[Span], ignore_labels: bool = False) -> list[Span]:
