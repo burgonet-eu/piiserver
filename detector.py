@@ -23,6 +23,9 @@ EMAIL = "EMAIL"
 CARD = "CREDITCARDNUMBER"
 # What follows the @, up to the last part that can end a domain name.
 EMAIL_DOMAIN = re.compile(r"[^\W_](?:[^\W_]|[.-])*\.[^\W\d_]{2,}")
+# Shown to the model instead of the addresses. It finds more PII around this one than around
+# a space, a word or longer addresses.
+STAND_IN = "a@b.co"
 # 14 to 16 digits, that may be separated.
 CARD_NUMBER = re.compile(r"(?<!\w)[2-6][0-9]{3}(?:[ -]?[0-9]){10,12}(?!\w)")
 
@@ -150,7 +153,7 @@ class Detector:
         for index, span in self._classify(texts, labels):
             found[index].append(span)
         return [
-            _complete(spans, text, find_formats(text, labels))
+            _complete(list(dict.fromkeys(spans)), text, find_formats(text, labels))
             for text, spans in zip(texts, found, strict=True)
         ]
 
@@ -163,11 +166,21 @@ class Detector:
         Filtering the labels here, before merging, keeps a token if any window gave it a
         requested label: the other window can't hide it.
         """
-        if not texts:
+        # The default model misses most names next to an email address that contains them.
+        sources = [(index, hide_emails(text)) for index, text in enumerate(texts)]
+        if EMAIL not in labels:
+            # Nothing else would find a password in `admin:secret@example.com`.
+            sources += [
+                (index, Hidden(texts[index], [], []))
+                for index, hidden in sources
+                if hidden.replaced
+            ]
+        if not sources:
             return
+        encodings = self.model.tokenizer.encode_batch([hidden.text for _, hidden in sources])
         windows = [
-            (index, window.ids, window.offsets)
-            for index, encoding in enumerate(self.model.tokenizer.encode_batch(list(texts)))
+            (source, window.ids, window.offsets)
+            for source, encoding in zip(sources, encodings, strict=True)
             for window in (encoding, *encoding.overflowing)
             # Special tokens have an empty span: skip the texts without any other token.
             if any(start < end for start, end in window.offsets)
@@ -178,14 +191,16 @@ class Detector:
         while first < len(windows):
             batch = windows[first : first + BATCH_TOKENS // len(windows[first][1])]
             first += len(batch)
-            for (index, _, offsets), name_ids in zip(
+            for ((index, hidden), _, offsets), name_ids in zip(
                 batch, self._predict([ids for _, ids, _ in batch]), strict=True
             ):
                 # Shorter than the padded predictions.
                 for name_id, (start, end) in zip(name_ids, offsets, strict=False):
                     name = self._names[name_id]
                     if start < end and name != "O" and name in labels:
-                        yield index, Span(start, end, name)
+                        start, end = hidden.original(start, end)
+                        if start < end:
+                            yield index, Span(start, end, name)
 
     def _predict(self, windows: list[list[int]]) -> list[list[int]]:
         """Return the index in `_names` of each token, including the padding."""
@@ -227,6 +242,50 @@ def find_emails(text: str) -> Iterator[Span]:
         if start < at and domain:
             yield Span(start, domain.end(), EMAIL)
         at = text.find("@", at + 1)
+
+
+class Hidden(NamedTuple):
+    """Text whose email addresses are replaced by `STAND_IN`."""
+
+    text: str
+    # Positions of the replacements, and of what they replace in the original text
+    positions: list[int]
+    replaced: list[tuple[int, int]]
+
+    def original(self, start: int, end: int) -> tuple[int, int]:
+        """Positions in the original text, without the addresses at both ends.
+
+        `start` is not before `end` if there is nothing else.
+        """
+        return self._original(start)[1], self._original(end - 1)[0] + 1
+
+    def _original(self, position: int) -> tuple[int, int]:
+        """Position of a character, or of those around the address that it replaces."""
+        index = bisect_right(self.positions, position) - 1
+        if index < 0:
+            return position, position
+        start, end = self.replaced[index]
+        offset = position - self.positions[index] - len(STAND_IN)
+        return (start - 1, end) if offset < 0 else (end + offset, end + offset)
+
+
+def hide_emails(text: str) -> Hidden:
+    replaced: list[tuple[int, int]] = []
+    for start, end, _ in find_emails(text):
+        # The domain of an address may be the beginning of the next one: a@b.com@c.org
+        if replaced and start <= replaced[-1][1]:
+            start = replaced.pop()[0]
+        replaced.append((start, end))
+    parts = []
+    positions = []
+    position = length = 0
+    for start, end in replaced:
+        length += start - position
+        positions.append(length)
+        length += len(STAND_IN)
+        parts += [text[position:start], STAND_IN]
+        position = end
+    return Hidden("".join([*parts, text[position:]]), positions, replaced)
 
 
 def find_cards(text: str) -> Iterator[Span]:
