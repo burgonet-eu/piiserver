@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.5.0] - Unreleased
+## [0.5.0] - 2026-12-23
 
 ⚠️ Upgrade notes
 - New default model, which finds much more PII: more texts are refused by `/check-pii`. To keep the previous one: `PII_MODEL=iiiorg/piiranha-v1-detect-personal-information`, with `PII_MODEL_REVISION=255acde67a2f34cf452eb42e365b24d2957352fc`
