@@ -7,6 +7,9 @@
 - **Another `PII_MODEL` needs PyTorch**: use the image `latest-gpu`, which also works without a GPU, or `uv run --group gpu app.py`
 - `uv run app.py` no longer uses the GPU: add `--group gpu`
 
+✨ New Features
+- The Docker image without GPU is also published for ARM processors (`arm64`), such as those of Apple
+
 🔧 Technical Changes
 - The Docker image without GPU is 3 times smaller: 1.1 GB instead of 3.8 GB
 - Short texts are analysed about twice as fast on the processor

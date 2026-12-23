@@ -18,7 +18,7 @@ Un service basé sur FastAPI pour détecter et masquer les informations personne
   docker run -p 8000:8000 ghcr.io/burgonet-eu/piiserver
 ```
 
-Cette image n'utilise que le processeur, avec une version compressée du modèle. Avec un GPU NVIDIA, utilisez celle qui contient PyTorch et les bibliothèques NVIDIA, plus lourde de plusieurs Go :
+Cette image, pour x86 et ARM, n'utilise que le processeur, avec une version compressée du modèle. Avec un GPU NVIDIA, utilisez celle qui contient PyTorch et les bibliothèques NVIDIA, plus lourde de plusieurs Go et réservée à x86 :
 
 ```bash
   docker run --gpus all -p 8000:8000 ghcr.io/burgonet-eu/piiserver:latest-gpu

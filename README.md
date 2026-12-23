@@ -21,7 +21,7 @@ A FastAPI-based service for detecting and masking Personally Identifiable Inform
   docker run -p 8000:8000 ghcr.io/burgonet-eu/piiserver
 ```
 
-This image only uses the processor, with a compressed version of the model. With an NVIDIA GPU, use the one with PyTorch and the NVIDIA libraries, which is several GB larger:
+This image, for x86 and ARM, only uses the processor, with a compressed version of the model. With an NVIDIA GPU, use the one with PyTorch and the NVIDIA libraries, which is several GB larger and only for x86:
 
 ```bash
   docker run --gpus all -p 8000:8000 ghcr.io/burgonet-eu/piiserver:latest-gpu
