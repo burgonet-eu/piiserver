@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.0] - Unreleased
+
+⚠️ Upgrade notes
+- Without a GPU, the default model is now used in its compressed version, with ONNX Runtime instead of PyTorch. It finds almost the same PII: in a small test, 34 of 40 full names instead of 35
+- **Another `PII_MODEL` needs PyTorch**: use the image `latest-gpu`, which also works without a GPU, or `uv run --group gpu app.py`
+- `uv run app.py` no longer uses the GPU: add `--group gpu`
+
+🔧 Technical Changes
+- The Docker image without GPU is 3 times smaller: 1.1 GB instead of 3.8 GB
+- Short texts are analysed about twice as fast on the processor
+
 ## [0.5.0] - 2026-12-23
 
 ⚠️ Upgrade notes

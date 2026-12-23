@@ -13,12 +13,12 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY pyproject.toml uv.lock ./
-# `gpu` adds the NVIDIA libraries, which take more than 4 GB.
+# `gpu` installs PyTorch and the NVIDIA libraries, which take several GB.
 ARG TORCH=cpu
 RUN uv sync --locked --no-default-groups --group "$TORCH" --no-cache
 
 # The model is part of the image: the container doesn't need Internet access.
-COPY app.py detector.py ./
+COPY app.py detector.py models.py ./
 RUN python -c "import app; app.load_detector()"
 ENV HF_HUB_OFFLINE=1
 

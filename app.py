@@ -19,6 +19,7 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from detector import FORMER_NAMES, Detector, mask, merge
+from models import DEFAULT_MODEL, DEFAULT_REVISION, load_model
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -27,11 +28,9 @@ class Settings:
     """Read from the environment when the server starts."""
 
     def __init__(self) -> None:
-        self.model = os.getenv("PII_MODEL", "bardsai/eu-pii-anonimization-multilang-v3")
+        self.model = os.getenv("PII_MODEL", DEFAULT_MODEL)
         # The default model is pinned, so that an update can't change the results.
-        default_revision = None
-        if "PII_MODEL" not in os.environ:
-            default_revision = "091984b5fbce4c161abc4776ed0f4e3206e1b374"
+        default_revision = DEFAULT_REVISION if self.model == DEFAULT_MODEL else None
         self.revision = os.getenv("PII_MODEL_REVISION", default_revision)
         # Types of PII to detect, separated by commas.
         self.labels = [name for name in re.split(r"[,\s]+", os.getenv("PII_LABELS", "")) if name]
@@ -43,13 +42,13 @@ class Settings:
 
 def load_detector() -> Detector:
     settings = Settings()
-    return Detector(settings.model, settings.revision, settings.labels)
+    return Detector(load_model(settings.model, settings.revision), settings.labels)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.detector = load_detector()
-    logger.info("PII detection model loaded on %s", app.state.detector.device)
+    logger.info("PII detection model loaded on %s", app.state.detector.model.device)
     yield
 
 
@@ -82,7 +81,7 @@ class BodyLimit:
         await self.app(scope, limited_receive, send)
 
 
-app = FastAPI(title="Piiserver", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="Piiserver", version="0.6.0", lifespan=lifespan)
 app.add_middleware(BodyLimit, max_size=Settings().max_body_size)
 
 

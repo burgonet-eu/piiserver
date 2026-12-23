@@ -7,9 +7,9 @@ from collections.abc import Collection, Iterable, Iterator, Sequence
 from threading import Lock
 from typing import NamedTuple
 
-import torch
-from torch.nn.utils.rnn import pad_sequence
-from transformers import AutoModelForTokenClassification, AutoTokenizer
+import numpy as np
+
+from models import Model
 
 # Context length of the model, including the 2 special tokens.
 WINDOW_TOKENS = 256
@@ -112,16 +112,13 @@ class Span(NamedTuple):
 
 
 class Detector:
-    def __init__(
-        self, model_name: str, revision: str | None = None, labels: Collection[str] | None = None
-    ) -> None:
+    def __init__(self, model: Model, labels: Collection[str] | None = None) -> None:
         """Detect the given labels, or all but the optional ones."""
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name, revision=revision)
-        model = AutoModelForTokenClassification.from_pretrained(model_name, revision=revision)
-        self.model = model.to(self.device).eval()
-        names = {i: label_name(label) for i, label in model.config.id2label.items()}
-        known = sorted({EMAIL, CARD, *names.values()} - {"O"})
+        self.model = model
+        self.model.tokenizer.enable_truncation(WINDOW_TOKENS, stride=OVERLAP_TOKENS)
+        self.model.tokenizer.no_padding()
+        names = [label_name(label) for label in model.labels]
+        known = sorted({EMAIL, CARD, *names} - {"O"})
         unknown = sorted(set(labels or []) - set(known))
         if unknown:
             raise ValueError(
@@ -130,10 +127,8 @@ class Detector:
         # Those that are searched
         self.labels = sorted(set(labels) if labels else set(known) - OPTIONAL)
         # Several labels of the model may have the same name, such as B-X and I-X.
-        self._names = ["O", *(name for name in known if name in names.values())]
-        self._name_ids = torch.tensor(
-            [self._names.index(names[i]) for i in range(len(names))], device=self.device
-        )
+        self._names = ["O", *(name for name in known if name in names)]
+        self._name_ids = [self._names.index(name) for name in names]
         # Concurrent inferences would compete for the same cores.
         self._lock = Lock()
 
@@ -170,26 +165,12 @@ class Detector:
         """
         if not texts:
             return
-        # The tokenizer isn't thread safe when its truncation settings change.
-        with self._lock:
-            encoded = self.tokenizer(
-                list(texts),
-                max_length=WINDOW_TOKENS,
-                truncation=True,
-                stride=OVERLAP_TOKENS,
-                return_overflowing_tokens=True,
-                return_offsets_mapping=True,
-            )
         windows = [
-            window
-            for window in zip(
-                encoded["overflow_to_sample_mapping"],
-                encoded["input_ids"],
-                encoded["offset_mapping"],
-                strict=True,
-            )
+            (index, window.ids, window.offsets)
+            for index, encoding in enumerate(self.model.tokenizer.encode_batch(list(texts)))
+            for window in (encoding, *encoding.overflowing)
             # Special tokens have an empty span: skip the texts without any other token.
-            if any(start < end for start, end in window[2])
+            if any(start < end for start, end in window.offsets)
         ]
         # Batch windows of similar lengths, whatever their text, to limit the padding.
         windows.sort(key=lambda window: len(window[1]), reverse=True)
@@ -208,22 +189,20 @@ class Detector:
 
     def _predict(self, windows: list[list[int]]) -> list[list[int]]:
         """Return the index in `_names` of each token, including the padding."""
-        input_ids = pad_sequence(
-            [torch.tensor(ids) for ids in windows],
-            batch_first=True,
-            padding_value=self.tokenizer.pad_token_id,
-        )
-        attention_mask = pad_sequence(
-            [torch.ones(len(ids), dtype=torch.long) for ids in windows], batch_first=True
-        )
-        with self._lock, torch.inference_mode():
-            logits = self.model(
-                input_ids=input_ids.to(self.device), attention_mask=attention_mask.to(self.device)
-            ).logits
-            probabilities = logits.float().softmax(-1)
-            # The model may hesitate between the beginning and the inside of the same PII.
-            by_name = probabilities.new_zeros(*input_ids.shape, len(self._names))
-            by_name.index_add_(-1, self._name_ids, probabilities)
+        shape = len(windows), max(map(len, windows))
+        input_ids = np.full(shape, self.model.pad_id, dtype=np.int64)
+        attention_mask = np.zeros(shape, dtype=np.int64)
+        for row, ids in enumerate(windows):
+            input_ids[row, : len(ids)] = ids
+            attention_mask[row, : len(ids)] = 1
+        with self._lock:
+            logits = self.model.logits(input_ids, attention_mask)
+        # Softmax, without its denominator that doesn't change the order.
+        probabilities = np.exp(logits - logits.max(-1, keepdims=True))
+        # The model may hesitate between the beginning and the inside of the same PII.
+        by_name = np.zeros((*shape, len(self._names)))
+        for label_id, name_id in enumerate(self._name_ids):
+            by_name[..., name_id] += probabilities[..., label_id]
         return by_name.argmax(-1).tolist()
 
 
