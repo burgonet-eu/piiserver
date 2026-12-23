@@ -28,7 +28,7 @@ Pour les construire : `docker build .`, ou `docker build --build-arg TORCH=gpu .
 
 ## Limites
 
-La détection est statistique et **laisse passer des PII**. Lors d'un petit essai avec des phrases courtes en anglais et en français, le modèle par défaut a masqué 35 noms complets sur 40. Les dates de naissance sont souvent prises pour des dates ordinaires, qui ne sont pas détectées par défaut. Ne comptez pas sur elle seule pour empêcher la sortie de données personnelles.
+La détection est statistique et **laisse passer des PII**. Lors d'un petit essai avec des phrases courtes en anglais et en français, le modèle par défaut a masqué 34 noms complets sur 40, ou 35 avec PyTorch. Les dates de naissance sont souvent prises pour des dates ordinaires, qui ne sont pas détectées par défaut. Ne comptez pas sur elle seule pour empêcher la sortie de données personnelles.
 
 Les adresses e-mail et les numéros de carte de paiement sont aussi reconnus par leur format, quoi que trouve le modèle. Cela comprend ce qui y ressemble, comme `git@github.com`.
 
@@ -47,7 +47,7 @@ content-type: application/json
 {"detail":"PII detected in input"}
 ```
 ```bash
-% curl -X POST "http://localhost:8001/check-pii" -i \
+% curl -X POST "http://localhost:8000/check-pii" -i \
 -H "Content-Type: application/json" \
 -d '{"text":"Votre texte ici, Lorem ipsum dolor sit amet, consectetur adipiscing elit"}'
 HTTP/1.1 200 OK
