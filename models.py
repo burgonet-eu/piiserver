@@ -1,12 +1,16 @@
 """Token classification models, run with ONNX Runtime or PyTorch."""
 
 import json
+import os
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Protocol
 
 import numpy as np
 from tokenizers import Tokenizer
+
+# ONNX Runtime sends usage data to Microsoft by default. Read when it is imported.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 DEFAULT_MODEL = "bardsai/eu-pii-anonimization-multilang-v3"
 DEFAULT_REVISION = "091984b5fbce4c161abc4776ed0f4e3206e1b374"

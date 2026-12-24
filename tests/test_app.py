@@ -3,6 +3,8 @@
 import base64
 import json
 import re
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -255,3 +257,15 @@ def test_words_are_shared_between_labels():
     spans = [Span(1, 5, "FIRST"), Span(6, 12, "LAST")]
     assert merge(text, spans) == [Span(0, 6, "FIRST"), Span(6, 13, "LAST")]
     assert mask(text, spans) == "[redacted]"
+
+
+def test_no_usage_data_is_sent():
+    """ONNX Runtime reads it when it is imported, which models.py must do after."""
+    code = (
+        "import os, sys, app;"
+        "print(os.environ['ORT_DISABLE_TELEMETRY'], 'onnxruntime' in sys.modules)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.split() == ["1", "False"]

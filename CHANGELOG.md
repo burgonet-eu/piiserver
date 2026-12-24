@@ -13,6 +13,9 @@
 🐛 Fixes
 - Names next to an email address that contains them, such as `Marie Martin (marie.martin@example.org)`, were almost never found. In a small test, 60 of 60 are now found instead of 9
 
+🔒 Privacy
+- The usage data that ONNX Runtime sends to Microsoft by default is turned off
+
 🔧 Technical Changes
 - The Docker image without GPU is 3 times smaller: 1.1 GB instead of 3.8 GB
 - Short texts are analysed about twice as fast on the processor
