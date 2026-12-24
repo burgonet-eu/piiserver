@@ -4,6 +4,8 @@
 
 Un service basé sur FastAPI pour détecter et masquer les informations personnelles (PII) dans du texte, dans les 24 langues officielles de l'Union européenne.
 
+> [Burgonet Gateway](https://github.com/burgonet-eu/gateway) n'a plus besoin de ce service : depuis sa version 0.10, elle détecte elle-même les PII, avec le même modèle. Elle peut toujours l'utiliser, [avec un GPU ou un autre modèle](https://burgonet-eu.github.io/gateway/pii-protection/#another-service).
+
 ## Fonctionnalités
 
 - Détection de PII : Vérifie si un texte contient des informations personnelles

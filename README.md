@@ -7,6 +7,8 @@
 
 A FastAPI-based service for detecting and masking Personally Identifiable Information (PII) in text, in the 24 official languages of the European Union.
 
+> [Burgonet Gateway](https://github.com/burgonet-eu/gateway) no longer needs this service: since its version 0.10, it detects the PII itself, with the same model. It can still use this one, [with a GPU or another model](https://burgonet-eu.github.io/gateway/pii-protection/#another-service).
+
 ## Features
 
 - PII Detection: Check if text contains any PII
