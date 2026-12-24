@@ -95,6 +95,32 @@ def test_types(detector, text, expected):
 
 
 @pytest.mark.parametrize(
+    "template",
+    [
+        "Write to {name} ({email}) to thank her.",
+        "Contact: {name} <{email}>",
+        "Ma cliente est {name}, {email}.",
+        "{email} belongs to {name}.",
+    ],
+)
+def test_names_next_to_emails(detector, template):
+    names = ["Marie Martin", "John Smith", "Lukas Weber", "Giulia Rossi"]
+    emails = [name.lower().replace(" ", ".") + "@example.org" for name in names]
+    texts = [
+        template.format(name=name, email=email) for name, email in zip(names, emails, strict=True)
+    ]
+    for name, email, found in zip(names, emails, analyze(detector, texts), strict=True):
+        assert sorted(found) == sorted([(name, "NAME"), (email, "EMAIL")])
+
+
+def test_password_in_an_address(detector):
+    """Found even if the email addresses are allowed, although it looks like one."""
+    text = "postgres://admin:S3cretPw9@db.acme.com/prod"
+    assert any("S3cretPw9" in found for found, _ in analyze(detector, [text])[0])
+    assert any("S3cretPw9" in found for found, _ in analyze(detector, [text], ["PASSWORD"])[0])
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "def f(x):\n    return x * 2  # TODO",

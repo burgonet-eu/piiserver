@@ -11,12 +11,14 @@ from tokenizers.processors import TemplateProcessing
 
 import detector as detector_module
 from detector import (
+    STAND_IN,
     Detector,
     Span,
     _complete,
     find_cards,
     find_emails,
     find_formats,
+    hide_emails,
     label_name,
     mask,
     merge,
@@ -197,6 +199,54 @@ def test_emails_missed_by_the_model(detector):
     assert detector.contains_pii("x jean@acme.com")
     assert detector.contains_pii("x jean@acme.com", ["EMAIL"])
     assert not detector.contains_pii("x jean@acme.com", ["CITY"])
+
+
+@pytest.mark.parametrize(
+    ("text", "hidden"),
+    [
+        ("Été 👋 (jean@b.com), c@d.org\n", "Été 👋 (*), *\n"),
+        ("a@b.com@c.org x", "* x"),
+        ("x a@b.com", "x *"),
+        ("no address: a@b, @c", "no address: a@b, @c"),
+        ("", ""),
+    ],
+)
+def test_hide_emails(text, hidden):
+    result = hide_emails(text)
+    assert result.text == hidden.replace("*", STAND_IN)
+    # Each remaining character is found at its place.
+    position = 0
+    for char in hidden:
+        if char == "*":
+            for i in range(position, position + len(STAND_IN)):
+                start, end = result.original(i, i + 1)
+                assert start > end
+            position += len(STAND_IN)
+        else:
+            start, end = result.original(position, position + 1)
+            assert text[start:end] == char
+            position += 1
+
+
+def test_hidden_emails_around_a_span():
+    text = "jean@b.com jean jean@b.com dupont jean@b.com"
+    result = hide_emails(text)
+    assert result.text == "a@b.co jean a@b.co dupont a@b.co"
+    # Without the addresses at both ends, even if only a part of them is in the span
+    for start, end in (0, len(result.text)), (3, 28):
+        start, end = result.original(start, end)
+        assert text[start:end] == " jean jean@b.com dupont "
+
+
+def test_addresses_that_are_not_searched(detector):
+    """The text is also analysed with them: they may contain something else, such as a password."""
+    text = "jean a@acme.com paris"
+    name, email, city = Span(0, 4, "GIVENNAME"), Span(5, 15, "EMAIL"), Span(16, 21, "CITY")
+    assert detector.find(text) == [name, email, city]
+    assert detector.model.shapes == [(1, 5)]
+    detector.model.shapes.clear()
+    assert detector.find(text, ["CITY"]) == [city]
+    assert detector.model.shapes == [(2, 5)]
 
 
 def test_emails_replace_their_pieces():

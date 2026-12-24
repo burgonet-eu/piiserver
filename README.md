@@ -31,7 +31,7 @@ To build them: `docker build .`, or `docker build --build-arg TORCH=gpu .`
 
 ## Limits
 
-The detection is statistical, and **misses some PII**. In a small test with short sentences in English and French, the default model masked 35 of 40 full names. Dates of birth are often taken for ordinary dates, which are not detected by default. Don't rely on it alone to keep personal data from leaving.
+The detection is statistical, and **misses some PII**. In a small test with short sentences in English and French, the default model masked 34 of 40 full names, or 35 with PyTorch. Dates of birth are often taken for ordinary dates, which are not detected by default. Don't rely on it alone to keep personal data from leaving.
 
 Email addresses and payment card numbers are also recognised by their format, whatever the model finds. This includes what looks like one, such as `git@github.com`.
 
