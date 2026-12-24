@@ -34,6 +34,8 @@ class Settings:
         self.revision = os.getenv("PII_MODEL_REVISION", default_revision)
         # Types of PII to detect, separated by commas.
         self.labels = [name for name in re.split(r"[,\s]+", os.getenv("PII_LABELS", "")) if name]
+        # Time during which a result is kept after its last use. 0 to keep nothing.
+        self.cache_seconds = float(os.getenv("PII_CACHE_SECONDS", "3600"))
         self.host = os.getenv("HOST", "0.0.0.0")
         self.port = int(os.getenv("PORT", "8000"))
         # In bytes. Hundreds of pages, even with non-ASCII characters escaped in JSON.
@@ -42,7 +44,9 @@ class Settings:
 
 def load_detector() -> Detector:
     settings = Settings()
-    return Detector(load_model(settings.model, settings.revision), settings.labels)
+    return Detector(
+        load_model(settings.model, settings.revision), settings.labels, settings.cache_seconds
+    )
 
 
 @asynccontextmanager

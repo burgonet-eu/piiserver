@@ -9,6 +9,7 @@
 
 ✨ New Features
 - The Docker image without GPU is also published for ARM processors (`arm64`), such as those of Apple
+- `/analyze` and `/mask-pii` remember the results of the texts already analysed: in a conversation, only the new messages are. Neither the texts nor the PII are kept. See `PII_CACHE_SECONDS` in the [README](README.md#cache)
 
 🐛 Fixes
 - Names next to an email address that contains them, such as `Marie Martin (marie.martin@example.org)`, were almost never found. In a small test, 60 of 60 are now found instead of 9

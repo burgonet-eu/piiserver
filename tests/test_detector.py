@@ -122,6 +122,44 @@ def test_short_texts_are_batched(detector):
     assert detector.model.shapes == [(5, 3), (5, 3)]
 
 
+def test_known_texts_are_not_analysed_again(detector):
+    cached = Detector(detector.model, cache_seconds=60)
+    shapes = detector.model.shapes
+    texts = ["x jean", "paris a@acme.com", "", "x jean"]
+    expected = detector.find_all(texts)
+    shapes.clear()
+    assert cached.find_all(texts) == expected
+    # The same text twice in a request is analysed once.
+    assert shapes == [(2, 4)]
+    found = cached.find_all(texts)
+    assert found == expected
+    # The caller may change the lists.
+    found[0].clear()
+    assert cached.find_all(texts) == expected
+    assert len(shapes) == 1
+    # Only the new text, whatever its position
+    assert cached.find_all(["paris", *texts]) == [[Span(0, 5, "CITY")], *expected]
+    assert shapes[1:] == [(1, 3)]
+
+
+def test_cache_depends_on_the_labels(detector):
+    cached = Detector(detector.model, cache_seconds=60)
+    text = "jean paris"
+    assert cached.find(text, ["CITY"]) == [Span(5, 10, "CITY")]
+    assert len(cached.find(text)) == 2
+    assert cached.find(text, ["GIVENNAME"]) == [Span(0, 4, "GIVENNAME")]
+    detector.model.shapes.clear()
+    assert len(cached.find(text, ["GIVENNAME", "CITY"])) == 2
+    assert len(cached.find(text, {"CITY", "GIVENNAME"})) == 2
+    assert len(detector.model.shapes) == 1
+
+
+def test_no_cache_by_default(detector):
+    detector.find("jean")
+    detector.find("jean")
+    assert len(detector.model.shapes) == 2
+
+
 def test_windows_disagree(detector):
     """A token of an overlap has one label, but is found whichever is requested."""
     text = "x x x x edge x x"

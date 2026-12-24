@@ -161,11 +161,20 @@ It is configured with environment variables:
 | `PII_MODEL` | `bardsai/eu-pii-anonimization-multilang-v3` | Hugging Face model, or local directory. Others than the default one need PyTorch |
 | `PII_MODEL_REVISION` | pinned for the default model | Revision of the model |
 | `PII_LABELS` | [see above](#labels) | Types of PII to detect, separated by commas |
+| `PII_CACHE_SECONDS` | `3600` | Time during which a [result is kept](#cache) after its last use, `0` to keep nothing |
 | `MAX_BODY_SIZE` | `10000000` | Maximum size of a request, in bytes. Larger ones get a 413 |
 
 The default `MAX_BODY_SIZE` accepts documents of several hundred pages. The processing time is proportional to the length of the text: lower the limit if long requests would block the others for too long.
 
 The examples of [Burgonet Gateway](https://github.com/burgonet-eu/gateway) expect the service on port 8001: `PORT=8001 uv run app.py`.
+
+### Cache
+
+An assistant sends the whole conversation again at each message. `/analyze` and `/mask-pii` therefore remember the result of the texts already analysed, and only analyse the new ones.
+
+Only the position and the type of the PII are kept, in memory, with a hash of the text whose key is random and changes at each start: neither the texts nor the PII. The size is limited, and the results that have not been used for the longest time are forgotten first.
+
+Someone who sends exactly the same text as another user gets a faster answer, and could deduce that it had already been analysed. If this matters to you, set `PII_CACHE_SECONDS=0`.
 
 ## Testing with curl
 

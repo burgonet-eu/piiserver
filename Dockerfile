@@ -18,8 +18,10 @@ ARG TORCH=cpu
 RUN uv sync --locked --no-default-groups --group "$TORCH" --no-cache
 
 # The model is part of the image: the container doesn't need Internet access.
-COPY app.py detector.py models.py ./
-RUN python -c "import app; app.load_detector()"
+# It is downloaded before the rest of the code, to be kept when only this code changes.
+COPY models.py ./
+RUN python -c "import models as m; m.load_model(m.DEFAULT_MODEL, m.DEFAULT_REVISION)"
+COPY app.py cache.py detector.py ./
 ENV HF_HUB_OFFLINE=1
 
 RUN useradd --system --no-create-home piiserver

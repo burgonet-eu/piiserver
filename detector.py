@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from cache import Cache, Span
 from models import Model
 
 # Context length of the model, including the 2 special tokens.
@@ -106,18 +107,13 @@ NOT_IN_WORDS = (
 )
 
 
-class Span(NamedTuple):
-    """Part of a text classified as PII. Positions are in characters (Unicode code points)."""
-
-    start: int
-    end: int
-    label: str
-
-
 class Detector:
-    def __init__(self, model: Model, labels: Collection[str] | None = None) -> None:
+    def __init__(
+        self, model: Model, labels: Collection[str] | None = None, cache_seconds: float = 0
+    ) -> None:
         """Detect the given labels, or all but the optional ones."""
         self.model = model
+        self.cache = Cache(cache_seconds) if cache_seconds > 0 else None
         self.model.tokenizer.enable_truncation(WINDOW_TOKENS, stride=OVERLAP_TOKENS)
         self.model.tokenizer.no_padding()
         names = [label_name(label) for label in model.labels]
@@ -149,6 +145,19 @@ class Detector:
     ) -> list[list[Span]]:
         """Return the PII of each text, in pieces to be merged with `merge`."""
         labels = self.labels if labels is None else labels
+        if self.cache is None:
+            return self._find_all(texts, labels)
+        # A conversation is analysed again at each message, although most of it hasn't changed.
+        keys = [self.cache.key(text, labels) for text in texts]
+        found = {key: self.cache.get(key) for key in dict.fromkeys(keys)}
+        missing = {key: text for key, text in zip(keys, texts, strict=True) if found[key] is None}
+        new = self._find_all(list(missing.values()), labels)
+        for key, spans in zip(missing, new, strict=True):
+            self.cache.put(key, spans)
+            found[key] = spans
+        return [list(found[key]) for key in keys]
+
+    def _find_all(self, texts: Sequence[str], labels: Collection[str]) -> list[list[Span]]:
         found: list[list[Span]] = [[] for _ in texts]
         for index, span in self._classify(texts, labels):
             found[index].append(span)
